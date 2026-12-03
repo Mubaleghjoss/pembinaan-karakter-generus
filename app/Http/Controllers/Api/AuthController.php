@@ -13,6 +13,10 @@ use Illuminate\Support\Facades\Validator;
 
 class AuthController extends Controller
 {
+    private const MANUAL_ATTENDANCE_BINAAN = 'mobile:manual_attendance:create:binaan';
+
+    private const MANUAL_ATTENDANCE_ALL_STUDENTS = 'mobile:manual_attendance:create:all_students';
+
     /**
      * Login user and create token
      */
@@ -88,7 +92,7 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email' => $user->email,
                 'role' => $user->role->name ?? null,
-                'permissions' => $user->getAllPermissions(),
+                'permissions' => $this->mobilePermissions($user),
             ],
             'token' => $token,
             'expires_at' => Carbon::now()->addDays(7)->toISOString(),
@@ -113,6 +117,7 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         $user = $request->user();
+        abort_unless($user instanceof User, 403);
 
         return response()->json([
             'user' => [
@@ -121,10 +126,27 @@ class AuthController extends Controller
                 'email' => $user->email,
                 'phone' => $user->phone,
                 'role' => $user->role->name ?? null,
-                'permissions' => $user->getAllPermissions(),
+                'permissions' => $this->mobilePermissions($user),
                 'last_login_at' => $user->last_login_at,
             ],
         ]);
+    }
+
+    private function mobilePermissions(User $user): array
+    {
+        // Reserved capability markers are derived, never trusted from stored role permissions.
+        $permissions = array_values(array_diff($user->getAllPermissions(), [
+            self::MANUAL_ATTENDANCE_BINAAN,
+            self::MANUAL_ATTENDANCE_ALL_STUDENTS,
+        ]));
+
+        if ($user->canCreateApiManualAttendance()) {
+            $permissions[] = $user->canAccessAllManualAttendanceStudents()
+                ? self::MANUAL_ATTENDANCE_ALL_STUDENTS
+                : self::MANUAL_ATTENDANCE_BINAAN;
+        }
+
+        return $permissions;
     }
 
     /**

@@ -519,6 +519,12 @@ class User extends Authenticatable
             && $this->hasPamongCrudPermission('manual_attendance', 'create');
     }
 
+    public function canCreateApiManualAttendance(): bool
+    {
+        // Guru uses the separate teacher portal, even when a role grants attendance permissions.
+        return $this->isActive() && ! $this->isGuru() && $this->canCreateManualAttendance();
+    }
+
     public function canRecordManualAttendanceFor(Siswa $siswa): bool
     {
         return $this->canCreateManualAttendance()

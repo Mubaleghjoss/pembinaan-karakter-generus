@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\SiswaAuthController;
 use App\Http\Controllers\Api\SiswaController;
 use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\TugasPkgController;
+use App\Http\Controllers\Api\TugasPkgMasterController;
 use App\Http\Controllers\KarakterController;
 use App\Http\Middleware\ValidateSyncKey;
 use Illuminate\Support\Facades\Route;
@@ -126,8 +127,11 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
         Route::get('/presensi/statistics', [PresensiController::class, 'statistics']);
     });
 
+    // Manual entry and its picker use the same create and student-scope permissions.
+    Route::post('/presensi', [PresensiController::class, 'store']);
+    Route::get('/presensi/manual-students', [PresensiController::class, 'manualStudents']);
+
     Route::middleware(['role.permission:manage_attendance'])->group(function () {
-        Route::post('/presensi', [PresensiController::class, 'store']);
         Route::put('/presensi/{presensi}', [PresensiController::class, 'update']);
         Route::post('/presensi/{presensi}/verify', [PresensiController::class, 'verify']);
     });
@@ -147,6 +151,10 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::get('/materi', [MateriController::class, 'index']);
     Route::get('/materi/folders', [MateriController::class, 'folders']);
     Route::get('/materi/{materi}', [MateriController::class, 'show']);
+
+    // Master tugas PKG: controller requires an active admin User.
+    Route::get('/admin/tugas-pkg/master', [TugasPkgMasterController::class, 'index']);
+    Route::post('/admin/tugas-pkg/master', [TugasPkgMasterController::class, 'store']);
 
     // Tugas PKG (siswa mengerjakan, ortu berkomentar)
     Route::get('/tugas-pkg', [TugasPkgController::class, 'index']);
