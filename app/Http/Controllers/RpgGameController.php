@@ -9,10 +9,12 @@ use App\Models\RpgCharacter;
 use App\Models\ThemeSetting;
 use App\Support\RpgCatalog;
 use App\Services\GamificationService;
+use App\Services\InkWaveTerritoryService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class RpgGameController extends Controller
 {
@@ -199,7 +201,418 @@ class RpgGameController extends Controller
         $bossDefeated = ! is_null($session->boss_defeated_at ?? null);
         $previewMode = false;
 
-        return view('siswa.rpg.play', compact('rpgMap', 'session', 'character', 'npcs', 'enemies', 'obstacles', 'boss', 'bossDefeated', 'previewMode'));
+        $inkwaveMode = false;
+
+        return view('siswa.rpg.play', compact('rpgMap', 'session', 'character', 'npcs', 'enemies', 'obstacles', 'boss', 'bossDefeated', 'previewMode', 'inkwaveMode'));
+    }
+
+    /**
+     * InkWave is an opt-in combat mode that reuses an existing RPG map.
+     */
+    public function inkwavePlay(RpgMap $rpgMap)
+    {
+        if (! $rpgMap->is_active) {
+            return redirect()->route('siswa.rpg.index')->with('error', 'Map tidak tersedia.');
+        }
+
+        $siswa = Auth::guard('siswa')->user();
+        $session = RpgGameSession::firstOrCreate(
+            ['siswa_id' => $siswa->id, 'rpg_map_id' => $rpgMap->id],
+            ['pos_x' => 0, 'pos_y' => 0, 'answered_npcs' => [], 'total_score' => 0]
+        );
+        $session->touch();
+        $character = RpgCharacter::firstOrCreate(
+            ['siswa_id' => $siswa->id],
+            ['avatar' => RpgCatalog::resolvePlayerAvatar(null), 'nama_karakter' => $siswa->nama, 'warna' => '#3B82F6']
+        );
+        // Do not expose the answer key in this combat-triggered question mode.
+        $npcs = $rpgMap->activeNpcs()->get()->map(fn (RpgNpc $npc) => [
+            'id' => $npc->id,
+            'nama' => $npc->nama,
+            'avatar' => RpgCatalog::resolveNpcAvatar($npc->avatar),
+            'pos_x' => $npc->pos_x,
+            'pos_y' => $npc->pos_y,
+            'is_active' => $npc->is_active,
+        ]);
+        $enemies = collect(RpgCatalog::normalizeEnemies($rpgMap->enemies))
+            ->values()
+            ->map(fn (array $enemy, int $index) => $enemy + ['encounter_id' => $index])
+            ->all();
+        $obstacles = $rpgMap->obstacles ?? [];
+        $boss = null;
+        $bossDefeated = false;
+        $previewMode = false;
+        $inkwaveMode = true;
+        // This ephemeral nonce scopes encounter tokens to this authenticated InkWave visit.
+        Cache::put($this->inkwaveActiveKey($siswa->id, $rpgMap->id), ['nonce' => Str::random(40)], now()->addHours(4));
+        $inkwaveMatch = $this->startInkWaveMatch($siswa->id, $rpgMap);
+        $inkwaveSummary = $this->inkwaveSummaryPayload(
+            Cache::get($this->inkwaveSummaryKey($siswa->id, $rpgMap->id), $this->emptyInkWaveSummary()),
+            $siswa->id,
+            $rpgMap
+        );
+        $inkwaveTerritory = app(InkWaveTerritoryService::class)->snapshot($siswa->id, $rpgMap);
+        $inkwaveSettings = $this->inkwaveQuestionSettings($rpgMap);
+        $inkwaveMatchCompleted = $inkwaveMatch['finished'] || ($inkwaveSettings['max_questions'] > 0
+            && $inkwaveSummary['defeated'] >= $inkwaveSettings['max_questions']);
+
+        return view('siswa.rpg.play', compact('rpgMap', 'session', 'character', 'npcs', 'enemies', 'obstacles', 'boss', 'bossDefeated', 'previewMode', 'inkwaveMode', 'inkwaveMatch', 'inkwaveSummary', 'inkwaveTerritory', 'inkwaveMatchCompleted'));
+    }
+
+    /**
+     * Issue a short-lived token after the InkWave client reports a local enemy hit.
+     * This is an intentional gate, not full server-side combat simulation.
+     */
+    public function inkwaveEncounter(Request $request, RpgMap $rpgMap)
+    {
+        if (! $rpgMap->is_active) {
+            return response()->json(['message' => 'Map tidak tersedia.'], 404);
+        }
+
+        $validated = $request->validate([
+            'target_id' => ['required', 'integer', 'min:0'],
+            'event_kind' => ['sometimes', 'string', 'in:proximity,defeat'],
+            'x' => ['required', 'integer', 'min:0', 'max:' . ($rpgMap->grid_size - 1)],
+            'y' => ['required', 'integer', 'min:0', 'max:' . ($rpgMap->grid_size - 1)],
+            'player_x' => ['required_if:event_kind,proximity', 'integer', 'min:0', 'max:' . ($rpgMap->grid_size - 1)],
+            'player_y' => ['required_if:event_kind,proximity', 'integer', 'min:0', 'max:' . ($rpgMap->grid_size - 1)],
+        ]);
+        $eventKind = $validated['event_kind'] ?? 'defeat';
+        $siswa = Auth::guard('siswa')->user();
+        if ($this->inkwaveMatch($siswa->id, $rpgMap)['finished']) {
+            return $this->inkwaveFinishedResponse($siswa->id, $rpgMap);
+        }
+        $active = Cache::get($this->inkwaveActiveKey($siswa->id, $rpgMap->id));
+        $enemies = RpgCatalog::normalizeEnemies($rpgMap->enemies);
+        $target = $enemies[$validated['target_id']] ?? null;
+
+        if (! $active || ! $target || $this->isObstacleAt($rpgMap, $validated['x'], $validated['y'])) {
+            return response()->json(['message' => 'Target InkWave tidak valid atau sesi telah berakhir.'], 422);
+        }
+        if ($eventKind === 'proximity' && hypot(
+            $validated['player_x'] - $validated['x'],
+            $validated['player_y'] - $validated['y']
+        ) > 2.25) {
+            return response()->json(['message' => 'Dekati NPC untuk membuka tantangan pendekatan.'], 422);
+        }
+
+        $pendingKey = $this->inkwavePendingKey($siswa->id, $rpgMap->id);
+        $lock = Cache::lock("inkwave:encounter-lock:{$siswa->id}:{$rpgMap->id}", 5);
+        if (! $lock->get()) {
+            return response()->json(['message' => 'Encounter sedang diproses.'], 409);
+        }
+
+        try {
+            if (Cache::has($pendingKey)) {
+                return response()->json(['message' => 'Selesaikan pertanyaan yang sedang aktif.'], 409);
+            }
+            $cooldownKey = "inkwave:encounter-cooldown:{$siswa->id}:{$rpgMap->id}:{$eventKind}:{$validated['target_id']}";
+            $cooldownSeconds = $eventKind === 'proximity' ? 12 : 1;
+            if (! Cache::add($cooldownKey, true, now()->addSeconds($cooldownSeconds))) {
+                return response()->json(['message' => $eventKind === 'proximity'
+                    ? 'Tantangan pendekatan NPC ini baru saja dipicu.'
+                    : 'Target baru saja dikalahkan.'], 429);
+            }
+
+            $token = Str::random(64);
+            Cache::put($this->inkwaveEncounterKey($token), [
+                'siswa_id' => $siswa->id,
+                'map_id' => $rpgMap->id,
+                'active_nonce' => $active['nonce'],
+                'target_id' => $validated['target_id'],
+                'target_avatar' => $target['avatar'],
+                'event_kind' => $eventKind,
+                'target_x' => $validated['x'],
+                'target_y' => $validated['y'],
+            ], now()->addSeconds(20));
+
+            // Only a confirmed local defeat paints territory; approaching is educational only.
+            $territory = $eventKind === 'defeat'
+                ? app(InkWaveTerritoryService::class)->applyPulse(
+                    $siswa->id,
+                    $rpgMap,
+                    $token,
+                    $validated['x'],
+                    $validated['y']
+                )
+                : app(InkWaveTerritoryService::class)->snapshot($siswa->id, $rpgMap);
+
+            return response()->json(['encounter_token' => $token, 'event_kind' => $eventKind, 'territory' => $territory]);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Select a random character question only after consuming a server-issued encounter token.
+     */
+    public function inkwaveQuestion(Request $request, RpgMap $rpgMap)
+    {
+        if (! $rpgMap->is_active) {
+            return response()->json(['message' => 'Map tidak tersedia.'], 404);
+        }
+
+        $validated = $request->validate(['encounter_token' => ['required', 'string', 'size:64']]);
+        $siswa = Auth::guard('siswa')->user();
+        if ($this->inkwaveMatch($siswa->id, $rpgMap)['finished']) {
+            return $this->inkwaveFinishedResponse($siswa->id, $rpgMap);
+        }
+        $active = Cache::get($this->inkwaveActiveKey($siswa->id, $rpgMap->id));
+        $encounterKey = $this->inkwaveEncounterKey($validated['encounter_token']);
+        $consumeLock = Cache::lock("{$encounterKey}:consume", 5);
+
+        if (! $consumeLock->get()) {
+            return response()->json(['message' => 'Encounter sedang diproses.'], 409);
+        }
+
+        try {
+            $encounter = Cache::get($encounterKey);
+            if (! $active || ! $encounter
+                || (int) $encounter['siswa_id'] !== (int) $siswa->id
+                || (int) $encounter['map_id'] !== (int) $rpgMap->id
+                || ! hash_equals((string) $active['nonce'], (string) $encounter['active_nonce'])) {
+                return response()->json(['message' => 'Token encounter tidak valid atau kedaluwarsa.'], 422);
+            }
+
+            $settings = $this->inkwaveQuestionSettings($rpgMap);
+            $summaryKey = $this->inkwaveSummaryKey($siswa->id, $rpgMap->id);
+            $summary = Cache::get($summaryKey, $this->emptyInkWaveSummary());
+
+        if ($settings['max_questions'] > 0 && $summary['defeated'] >= $settings['max_questions']) {
+            return response()->json([
+                'message' => 'Batas pertanyaan InkWave untuk permainan ini sudah tercapai.',
+                'completed' => true,
+                'summary' => $this->inkwaveSummaryPayload($summary, $siswa->id, $rpgMap),
+            ], 422);
+        }
+
+        $questions = $rpgMap->activeNpcs();
+        if ($settings['difficulty'] !== 'all') {
+            $questions->where('difficulty', $settings['difficulty']);
+        }
+        if ($settings['repeat_policy'] === 'no_repeat' && ! empty($summary['question_ids'])) {
+            $questions->whereNotIn('id', $summary['question_ids']);
+        }
+        $npc = $settings['randomize'] ? $questions->inRandomOrder()->first() : $questions->orderBy('id')->first();
+
+        if (! $npc) {
+            return response()->json([
+                'message' => 'Tidak ada pertanyaan InkWave lain yang tersedia.',
+                'completed' => $summary['defeated'] > 0,
+                'summary' => $this->inkwaveSummaryPayload($summary, $siswa->id, $rpgMap),
+            ], 422);
+        }
+
+        $pendingKey = $this->inkwavePendingKey($siswa->id, $rpgMap->id);
+        if (! Cache::add($pendingKey, [
+            'question_id' => $npc->id,
+            'event_kind' => $encounter['event_kind'] ?? 'defeat',
+            'target_id' => (int) $encounter['target_id'],
+        ], now()->addSeconds($settings['time_limit_seconds']))) {
+            return response()->json(['message' => 'Selesaikan pertanyaan yang sedang aktif.'], 409);
+        }
+
+            // Consume before revealing the question so a replay cannot create another pending question.
+            Cache::forget($encounterKey);
+
+            return response()->json([
+                'event_kind' => $encounter['event_kind'] ?? 'defeat',
+                'question' => [
+                    'id' => $npc->id,
+                    'nama' => $npc->nama,
+                    'avatar' => RpgCatalog::resolveNpcAvatar($npc->avatar),
+                    'pertanyaan' => $npc->pertanyaan,
+                    'poin' => $npc->poin,
+                    'time_limit_seconds' => $settings['time_limit_seconds'],
+                    'answers' => collect($npc->pilihan_jawaban ?? [])->values()->map(fn ($text, $id) => ['id' => $id, 'text' => $text])->all(),
+                ],
+            ]);
+        } finally {
+            $consumeLock->release();
+        }
+    }
+
+    /**
+     * Validate the pending InkWave answer and award the server-derived point value.
+     */
+    public function inkwaveAnswer(Request $request, RpgMap $rpgMap)
+    {
+        if (! $rpgMap->is_active) {
+            return response()->json(['message' => 'Map tidak tersedia.'], 404);
+        }
+
+        $validated = $request->validate([
+            'question_id' => ['required', 'integer'],
+            'answer_id' => ['required', 'integer', 'min:0', 'max:3'],
+        ]);
+        $siswa = Auth::guard('siswa')->user();
+        if ($this->inkwaveMatch($siswa->id, $rpgMap)['finished']) {
+            Cache::forget($this->inkwavePendingKey($siswa->id, $rpgMap->id));
+            return $this->inkwaveFinishedResponse($siswa->id, $rpgMap);
+        }
+        $pendingKey = $this->inkwavePendingKey($siswa->id, $rpgMap->id);
+        $lock = Cache::lock("{$pendingKey}:answer", 10);
+
+        if (! $lock->get()) {
+            return response()->json(['message' => 'Jawaban sedang diproses.'], 409);
+        }
+
+        try {
+            $pending = Cache::get($pendingKey);
+
+            if (! $pending || (int) $pending['question_id'] !== (int) $validated['question_id']) {
+                return response()->json(['message' => 'Pertanyaan tidak aktif atau sudah dijawab.'], 422);
+            }
+
+            Cache::forget($pendingKey);
+            $npc = $rpgMap->activeNpcs()->findOrFail($pending['question_id']);
+            $correct = $this->isCorrectAnswer((int) $validated['answer_id'], $npc);
+            $points = $correct ? (int) $npc->poin : 0;
+
+            if ($points > 0) {
+                app(GamificationService::class)->awardGamePoints(
+                    $siswa,
+                    $points,
+                    "InkWave: {$npc->nama} - jawaban benar (+{$points} poin)",
+                    $npc
+                );
+
+                // Keep the map score authoritative so its reset path also reverses InkWave awards.
+                $session = RpgGameSession::firstOrCreate(
+                    ['siswa_id' => $siswa->id, 'rpg_map_id' => $rpgMap->id],
+                    ['pos_x' => 0, 'pos_y' => 0, 'answered_npcs' => [], 'total_score' => 0]
+                );
+                $session->increment('total_score', $points);
+            }
+
+            $summaryKey = $this->inkwaveSummaryKey($siswa->id, $rpgMap->id);
+            $summary = Cache::get($summaryKey, $this->emptyInkWaveSummary());
+            $summary['defeated']++;
+            $summary[$correct ? 'correct' : 'incorrect']++;
+            $summary['points'] += $points;
+            $summary['question_ids'] = array_values(array_unique(array_merge($summary['question_ids'] ?? [], [(int) $npc->id])));
+            Cache::put($summaryKey, $summary, now()->addHours(4));
+            $settings = $this->inkwaveQuestionSettings($rpgMap);
+
+            return response()->json([
+                'correct' => $correct,
+                'points' => $points,
+                'event_kind' => $pending['event_kind'] ?? 'defeat',
+                'target_id' => (int) ($pending['target_id'] ?? -1),
+                'completed' => $settings['max_questions'] > 0 && $summary['defeated'] >= $settings['max_questions'],
+                'summary' => $this->inkwaveSummaryPayload($summary, $siswa->id, $rpgMap),
+            ]);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function inkwaveActiveKey(int $siswaId, int $mapId): string
+    {
+        return "inkwave:active:{$siswaId}:{$mapId}";
+    }
+
+    private function inkwaveEncounterKey(string $token): string
+    {
+        return "inkwave:encounter:{$token}";
+    }
+
+    private function isObstacleAt(RpgMap $rpgMap, int $x, int $y): bool
+    {
+        foreach ($rpgMap->obstacles ?? [] as $obstacle) {
+            if ((int) ($obstacle['x'] ?? -1) === $x && (int) ($obstacle['y'] ?? -1) === $y) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function inkwavePendingKey(int $siswaId, int $mapId): string
+    {
+        return "inkwave:pending:{$siswaId}:{$mapId}";
+    }
+
+    private function inkwaveSummaryKey(int $siswaId, int $mapId): string
+    {
+        return "inkwave:summary:{$siswaId}:{$mapId}";
+    }
+
+    private function inkwaveMatchKey(int $siswaId, int $mapId): string
+    {
+        return "inkwave:match:{$siswaId}:{$mapId}";
+    }
+
+    /** Wall-clock time intentionally continues while a question modal is open. */
+    private function startInkWaveMatch(int $siswaId, RpgMap $rpgMap): array
+    {
+        $key = $this->inkwaveMatchKey($siswaId, $rpgMap->id);
+        $state = Cache::get($key);
+        if (! $state) {
+            $state = ['started_at' => now()->timestamp, 'ends_at' => now()->addSeconds(180)->timestamp, 'duration_seconds' => 180];
+            Cache::put($key, $state, now()->addHours(4));
+        }
+
+        return $this->inkwaveMatchPayload($state);
+    }
+
+    private function inkwaveMatch(int $siswaId, RpgMap $rpgMap): array
+    {
+        return $this->startInkWaveMatch($siswaId, $rpgMap);
+    }
+
+    private function inkwaveMatchPayload(array $state): array
+    {
+        $endsAt = (int) ($state['ends_at'] ?? now()->timestamp);
+        $secondsLeft = max(0, $endsAt - now()->timestamp);
+
+        return ['status' => $secondsLeft > 0 ? 'active' : 'finished', 'started_at' => (int) ($state['started_at'] ?? now()->timestamp), 'ends_at' => $endsAt, 'duration_seconds' => (int) ($state['duration_seconds'] ?? 180), 'seconds_left' => $secondsLeft, 'finished' => $secondsLeft <= 0];
+    }
+
+    private function inkwaveFinishedResponse(int $siswaId, RpgMap $rpgMap)
+    {
+        return response()->json(['message' => 'Waktu pertandingan InkWave telah selesai.', 'completed' => true, 'match' => $this->inkwaveMatch($siswaId, $rpgMap), 'summary' => $this->inkwaveSummaryPayload(Cache::get($this->inkwaveSummaryKey($siswaId, $rpgMap->id), $this->emptyInkWaveSummary()), $siswaId, $rpgMap)], 422);
+    }
+
+    public function inkwaveState(RpgMap $rpgMap)
+    {
+        if (! $rpgMap->is_active) abort(404);
+        $siswa = Auth::guard('siswa')->user();
+        return response()->json(['match' => $this->inkwaveMatch($siswa->id, $rpgMap), 'summary' => $this->inkwaveSummaryPayload(Cache::get($this->inkwaveSummaryKey($siswa->id, $rpgMap->id), $this->emptyInkWaveSummary()), $siswa->id, $rpgMap)]);
+    }
+
+    private function emptyInkWaveSummary(): array
+    {
+        return ['defeated' => 0, 'correct' => 0, 'incorrect' => 0, 'points' => 0, 'question_ids' => []];
+    }
+
+    private function inkwaveSummaryPayload(array $summary, int $siswaId, RpgMap $rpgMap): array
+    {
+        $sessionScore = (int) RpgGameSession::query()
+            ->where('siswa_id', $siswaId)
+            ->where('rpg_map_id', $rpgMap->id)
+            ->value('total_score');
+
+        return [
+            'defeated' => (int) ($summary['defeated'] ?? 0),
+            'correct' => (int) ($summary['correct'] ?? 0),
+            'incorrect' => (int) ($summary['incorrect'] ?? 0),
+            'points' => (int) ($summary['points'] ?? 0),
+            'questions_answered' => (int) ($summary['correct'] ?? 0) + (int) ($summary['incorrect'] ?? 0),
+            'gameplay_score' => $sessionScore,
+            'territory' => app(InkWaveTerritoryService::class)->snapshot($siswaId, $rpgMap),
+        ];
+    }
+
+    private function inkwaveQuestionSettings(RpgMap $rpgMap): array
+    {
+        return [
+            'randomize' => $rpgMap->inkwave_randomize_questions ?? true,
+            'difficulty' => $rpgMap->inkwave_question_difficulty ?? 'all',
+            'repeat_policy' => $rpgMap->inkwave_repeat_policy ?? 'allow_repeat',
+            'max_questions' => (int) ($rpgMap->inkwave_max_questions ?? 10),
+            'time_limit_seconds' => (int) ($rpgMap->inkwave_question_time_limit_seconds ?? 30),
+        ];
     }
 
     /**
@@ -587,6 +1000,13 @@ class RpgGameController extends Controller
         $session->completed_at = null;
         $session->save();
 
+        // InkWave progress is deliberately ephemeral, so reset it with the map session.
+        Cache::forget($this->inkwavePendingKey($siswa->id, $rpgMap->id));
+        Cache::forget($this->inkwaveActiveKey($siswa->id, $rpgMap->id));
+        Cache::forget($this->inkwaveSummaryKey($siswa->id, $rpgMap->id));
+        Cache::forget($this->inkwaveMatchKey($siswa->id, $rpgMap->id));
+        app(InkWaveTerritoryService::class)->clear($siswa->id, $rpgMap->id);
+
         return response()->json(['success' => true, 'message' => 'Game direset. Poin game dikembalikan. Selamat bermain lagi.']);
     }
 
@@ -754,6 +1174,11 @@ class RpgGameController extends Controller
             'ammo_per_pickup' => 'nullable|integer|min:1|max:999',
             'shield_pickups_count' => 'nullable|integer|min:0|max:10',
             'ammo_pickups_count' => 'nullable|integer|min:0|max:50',
+            'inkwave_randomize_questions' => 'nullable|boolean',
+            'inkwave_question_difficulty' => 'nullable|string|in:all,easy,medium,hard',
+            'inkwave_repeat_policy' => 'nullable|string|in:no_repeat,allow_repeat',
+            'inkwave_max_questions' => 'nullable|integer|min:0|max:100',
+            'inkwave_question_time_limit_seconds' => 'nullable|integer|min:5|max:300',
             'is_active' => 'nullable|boolean',
         ]);
 
@@ -764,6 +1189,11 @@ class RpgGameController extends Controller
         $validated['ammo_per_pickup'] = $validated['ammo_per_pickup'] ?? 3;
         $validated['shield_pickups_count'] = $validated['shield_pickups_count'] ?? 1;
         $validated['ammo_pickups_count'] = $validated['ammo_pickups_count'] ?? 2;
+        $validated['inkwave_randomize_questions'] = $request->boolean('inkwave_randomize_questions', true);
+        $validated['inkwave_question_difficulty'] = $validated['inkwave_question_difficulty'] ?? 'all';
+        $validated['inkwave_repeat_policy'] = $validated['inkwave_repeat_policy'] ?? 'allow_repeat';
+        $validated['inkwave_max_questions'] = $validated['inkwave_max_questions'] ?? 10;
+        $validated['inkwave_question_time_limit_seconds'] = $validated['inkwave_question_time_limit_seconds'] ?? 30;
         $validated['obstacles'] = $this->normalizeObstacles($request->input('obstacles', []));
         $validated['enemies'] = RpgCatalog::normalizeEnemies($request->input('enemies', []));
         $validated['is_active'] = $request->boolean('is_active', true);
@@ -797,6 +1227,11 @@ class RpgGameController extends Controller
             'ammo_per_pickup' => 'nullable|integer|min:1|max:999',
             'shield_pickups_count' => 'nullable|integer|min:0|max:10',
             'ammo_pickups_count' => 'nullable|integer|min:0|max:50',
+            'inkwave_randomize_questions' => 'nullable|boolean',
+            'inkwave_question_difficulty' => 'nullable|string|in:all,easy,medium,hard',
+            'inkwave_repeat_policy' => 'nullable|string|in:no_repeat,allow_repeat',
+            'inkwave_max_questions' => 'nullable|integer|min:0|max:100',
+            'inkwave_question_time_limit_seconds' => 'nullable|integer|min:5|max:300',
             'is_active' => 'nullable|boolean',
         ]);
 
@@ -807,6 +1242,13 @@ class RpgGameController extends Controller
         $validated['ammo_per_pickup'] = $validated['ammo_per_pickup'] ?? ($rpgMap->ammo_per_pickup ?? 3);
         $validated['shield_pickups_count'] = $validated['shield_pickups_count'] ?? ($rpgMap->shield_pickups_count ?? 1);
         $validated['ammo_pickups_count'] = $validated['ammo_pickups_count'] ?? ($rpgMap->ammo_pickups_count ?? 2);
+        $validated['inkwave_randomize_questions'] = $request->has('inkwave_randomize_questions')
+            ? $request->boolean('inkwave_randomize_questions')
+            : ($rpgMap->inkwave_randomize_questions ?? true);
+        $validated['inkwave_question_difficulty'] = $validated['inkwave_question_difficulty'] ?? ($rpgMap->inkwave_question_difficulty ?? 'all');
+        $validated['inkwave_repeat_policy'] = $validated['inkwave_repeat_policy'] ?? ($rpgMap->inkwave_repeat_policy ?? 'allow_repeat');
+        $validated['inkwave_max_questions'] = $validated['inkwave_max_questions'] ?? ($rpgMap->inkwave_max_questions ?? 10);
+        $validated['inkwave_question_time_limit_seconds'] = $validated['inkwave_question_time_limit_seconds'] ?? ($rpgMap->inkwave_question_time_limit_seconds ?? 30);
         $validated['obstacles'] = $this->normalizeObstacles($request->input('obstacles', []));
         $validated['enemies'] = RpgCatalog::normalizeEnemies($request->input('enemies', []));
         $validated['is_active'] = $request->boolean('is_active', $rpgMap->is_active);
@@ -842,6 +1284,11 @@ class RpgGameController extends Controller
             'ammo_per_pickup' => $rpgMap->ammo_per_pickup ?? 3,
             'shield_pickups_count' => $rpgMap->shield_pickups_count ?? 1,
             'ammo_pickups_count' => $rpgMap->ammo_pickups_count ?? 2,
+            'inkwave_randomize_questions' => $rpgMap->inkwave_randomize_questions ?? true,
+            'inkwave_question_difficulty' => $rpgMap->inkwave_question_difficulty ?? 'all',
+            'inkwave_repeat_policy' => $rpgMap->inkwave_repeat_policy ?? 'allow_repeat',
+            'inkwave_max_questions' => $rpgMap->inkwave_max_questions ?? 10,
+            'inkwave_question_time_limit_seconds' => $rpgMap->inkwave_question_time_limit_seconds ?? 30,
             'is_active' => false,
         ]);
 
@@ -856,6 +1303,7 @@ class RpgGameController extends Controller
                 'pilihan_jawaban' => $npc->pilihan_jawaban,
                 'jawaban_benar' => $npc->jawaban_benar,
                 'poin' => $npc->poin,
+                'difficulty' => $npc->difficulty ?? 'medium',
                 'is_active' => $npc->is_active,
             ]);
         }
@@ -906,11 +1354,13 @@ class RpgGameController extends Controller
             'pilihan_jawaban.*' => 'required|string',
             'jawaban_benar' => 'required|integer|min:0|max:3',
             'poin' => 'integer|min:1',
+            'difficulty' => 'nullable|string|in:easy,medium,hard',
         ]);
 
         $validated['avatar'] = $validated['avatar'] ?? '🧙';
         $validated['avatar'] = RpgCatalog::resolveNpcAvatar($validated['avatar'] ?? null);
         $validated['poin'] = $validated['poin'] ?? 10;
+        $validated['difficulty'] = $validated['difficulty'] ?? 'medium';
 
         $npc = RpgNpc::create($validated);
         $this->forgetPublicRpgCache((int) $npc->rpg_map_id);
@@ -933,10 +1383,12 @@ class RpgGameController extends Controller
             'pilihan_jawaban.*' => 'required|string',
             'jawaban_benar' => 'required|integer|min:0|max:3',
             'poin' => 'integer|min:1',
+            'difficulty' => 'nullable|string|in:easy,medium,hard',
             'is_active' => 'boolean',
         ]);
 
         $validated['avatar'] = RpgCatalog::resolveNpcAvatar($validated['avatar'] ?? null);
+        $validated['difficulty'] = $validated['difficulty'] ?? ($rpgNpc->difficulty ?? 'medium');
 
         $rpgNpc->update($validated);
         $this->forgetPublicRpgCache((int) $rpgNpc->rpg_map_id);

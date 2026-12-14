@@ -612,7 +612,7 @@
                     <div class="h-2 rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-500" :style="'width:' + (totalNpcs > 0 ? (answeredCount / totalNpcs * 100) : 0) + '%'"> </div>
                 </div>
 
-                <div class="rpg-mobile-view-switch">
+                <div x-show="!inkwaveMode" class="rpg-mobile-view-switch">
                     <div class="pkg-rpg-view-toggle" aria-label="Pilih tampilan arena">
                         <button type="button" @click="setViewMode('2d')" :class="viewMode === '2d' ? 'is-active' : ''" :aria-pressed="(viewMode === '2d').toString()">2D</button>
                         <button type="button" @click="setViewMode('3d')" :class="viewMode === '3d' ? 'is-active' : ''" :aria-pressed="(viewMode === '3d').toString()">3D</button>
@@ -700,7 +700,7 @@
                             <p class="rpg-stage-copy text-sm text-slate-500 dark:text-slate-400">Grid besar tetap diprioritaskan terlihat penuh di mobile.</p>
                         </div>
                         <div class="flex flex-wrap items-center gap-2">
-                            <div class="pkg-rpg-view-toggle" aria-label="Pilih tampilan arena">
+                            <div x-show="!inkwaveMode" class="pkg-rpg-view-toggle" aria-label="Pilih tampilan arena">
                                 <button type="button" @click="setViewMode('2d')" :class="viewMode === '2d' ? 'is-active' : ''" :aria-pressed="(viewMode === '2d').toString()">2D</button>
                                 <button type="button" @click="setViewMode('3d')" :class="viewMode === '3d' ? 'is-active' : ''" :aria-pressed="(viewMode === '3d').toString()">3D</button>
                             </div>
@@ -721,6 +721,12 @@
                         data-rpg-3d-provider="pkgSiswaRpg3dState"
                         data-rpg-3d-controls="pkgSiswaRpg3dControls"
                         data-rpg-3d-resettable="true"
+                        :data-rpg-3d-view-locked="inkwaveMode ? 'true' : null"
+                        :data-rpg-3d-graphics="inkwaveMode ? 'low' : null"
+                        :data-rpg-3d-inkwave="inkwaveMode ? 'true' : null"
+                        :data-rpg-3d-visual-profile="inkwaveMode ? 'inkwave-low-poly-v2' : 'adventure-original'"
+                        :data-rpg-3d-team-palette="inkwaveMode ? 'pkg-cyan:rival-amber:neutral-slate' : null"
+                        :data-rpg-3d-territory-cap="inkwaveMode ? '64' : null"
                         class="pkg-rpg-3d-scene mt-4"
                     ></div>
 
@@ -1036,6 +1042,7 @@
                     <span x-text="resolveNpcAvatar(currentNpc?.avatar_display || currentNpc?.avatar)"></span>
                 </div>
                 <div class="text-white">
+                    <p x-show="inkwaveMode" class="text-[11px] font-black uppercase tracking-wider" x-text="currentNpc?.challenge_label"></p>
                     <h3 class="font-bold text-lg" x-text="currentNpc?.nama"></h3>
                     <p class="text-white/70 text-sm"><span x-text="currentNpc?.poin"></span> poin</p>
                 </div>
@@ -1069,8 +1076,13 @@
                             <p class="text-xs text-gray-400 mt-1">Kunjungi NPC ini lagi untuk menjawab ulang.</p>
                         </div>
                     </template>
+                    <template x-if="inkwaveMode">
+                        <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+                            Ringkasan InkWave: <span x-text="inkwaveSummary.defeated"></span> NPC, <span x-text="inkwaveSummary.correct"></span> benar, <span x-text="inkwaveSummary.incorrect"></span> salah, <span x-text="inkwaveSummary.points"></span> poin.
+                        </p>
+                    </template>
                     <button @click="closeDialog()" class="mt-4 px-6 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition-colors">
-                        <span x-text="answerResult?.correct ? 'Lanjutkan' : 'Coba lagi nanti'"></span>
+                        <span x-text="inkwaveMode ? 'Lanjutkan arena' : (answerResult?.correct ? 'Lanjutkan' : 'Coba lagi nanti')"></span>
                     </button>
                 </div>
             </div>
@@ -1106,41 +1118,85 @@
 </div>
 
 <script>
-function rpgGame() {
+window.rpgGame = function rpgGame() {
     return {
-        previewMode: @json($previewMode ?? false),
-        gridSize: {{ $rpgMap->grid_size }},
-        session: @json($session),
-        character: @json($character),
-        npcs: @json($npcs),
-        obstacles: @json($obstacles),
+        previewMode: {{ \Illuminate\Support\Js::from($previewMode ?? false) }},
+        inkwaveMode: {{ \Illuminate\Support\Js::from($inkwaveMode ?? false) }},
+        inkwavePaused: false,
+        inkwaveMatchCompleted: {{ \Illuminate\Support\Js::from($inkwaveMatchCompleted ?? false) }},
+        inkwaveCompletionReady: false,
+        inkwaveSummary: {{ \Illuminate\Support\Js::from($inkwaveSummary ?? []) }},
+        inkwaveMatch: {{ \Illuminate\Support\Js::from($inkwaveMatch ?? []) }},
+        inkwaveMatchTimer: null,
+        inkwaveInkTimer: null,
+        // Client-only combat vitality and ink tank; questions and points remain server-authoritative.
+        inkwaveHealth: 100,
+        inkwaveMaxHealth: 100,
+        inkwaveShield: 0,
+        inkwaveMaxShield: 100,
+        inkwaveRespawnOpen: false,
+        inkwaveRespawnSeconds: 0,
+        inkwaveRespawnTimer: null,
+        inkwaveHitUntil: 0,
+        inkwaveDamageCooldownUntil: 0,
+        inkwaveSpawnProtectionUntil: 0,
+        inkwaveSpawnProtectionMs: 2500,
+        // Local 4v4 combat: one student plus three independent PKG bots versus four rivals.
+        inkwaveTeamSize: 4,
+        inkwaveTeams: { pkg: [], rival: [] },
+        inkwaveOwnSpawnTiles: [],
+        inkwaveEnemySpawnTiles: [],
+        inkwaveAllyProjectiles: [],
+        inkwaveAllyProjectileCap: 12,
+        inkwaveInkMax: 100,
+        inkwaveInkShotCost: 12,
+        inkwaveInkRechargeDelayMs: 700,
+        inkwaveInkRechargePerSecond: 24,
+        inkwaveInkReloadState: 'neutral',
+        inkwaveInkReloadProgress: 0,
+        inkwaveInkLastShotAt: 0,
+        inkwaveSpawn: { x: Number({{ \Illuminate\Support\Js::from($session['pos_x'] ?? $session->pos_x ?? 0) }}), y: Number({{ \Illuminate\Support\Js::from($session['pos_y'] ?? $session->pos_y ?? 0) }}) },
+        // Separate cosmetic coverage from questions and educational points.
+        inkwaveTerritory: {{ \Illuminate\Support\Js::from($inkwaveTerritory ?? []) }},
+        inkwaveQuestionSecondsLeft: 0,
+        inkwaveQuestionTimer: null,
+        inkwaveEncounterPending: false,
+        inkwaveProximityTriggered: new Set(),
+        inkwaveProximityCompleted: new Set(),
+        inkwaveProximityDistance: 2.25,
+        gridSize: {{ \Illuminate\Support\Js::from($rpgMap->grid_size) }},
+        session: {{ \Illuminate\Support\Js::from($session) }},
+        character: {{ \Illuminate\Support\Js::from($character) }},
+        npcs: {{ \Illuminate\Support\Js::from($npcs) }},
+        obstacles: {{ \Illuminate\Support\Js::from($obstacles) }},
         onlinePlayers: [],
         activePlayersCount: 1,
         activeGuestsCount: 0,
         activeStudentsCount: 1,
         controlMode: 'dpad',
         actionMode: 'move',
-        viewMode: '2d',
-        difficulty: '{{ $rpgMap->difficulty ?? "easy" }}',
-        npcAvatarLookup: @json(\App\Support\RpgCatalog::npcAvatarLookup()),
-        enemyAvatarLookup: @json(\App\Support\RpgCatalog::enemyAvatarLookup()),
-        pickupIcons: @json(\App\Support\RpgCatalog::pickupIcons()),
-        shieldDurationSeconds: {{ (int) ($rpgMap->shield_duration_seconds ?? 8) }},
-        ammoPerPickup: {{ (int) ($rpgMap->ammo_per_pickup ?? 3) }},
-        shieldPickupCount: {{ (int) ($rpgMap->shield_pickups_count ?? 1) }},
-        ammoPickupCount: {{ (int) ($rpgMap->ammo_pickups_count ?? 2) }},
+        // InkWave locks the existing 3D arena to its low graphics profile.
+        viewMode: '3d',
+        difficulty: {{ \Illuminate\Support\Js::from($rpgMap->difficulty ?? 'easy') }},
+        npcAvatarLookup: {{ \Illuminate\Support\Js::from(\App\Support\RpgCatalog::npcAvatarLookup()) }},
+        enemyAvatarLookup: {{ \Illuminate\Support\Js::from(\App\Support\RpgCatalog::enemyAvatarLookup()) }},
+        pickupIcons: {{ \Illuminate\Support\Js::from(\App\Support\RpgCatalog::pickupIcons()) }},
+        shieldDurationSeconds: {{ \Illuminate\Support\Js::from((int) ($rpgMap->shield_duration_seconds ?? 8)) }},
+        ammoPerPickup: {{ \Illuminate\Support\Js::from((int) ($rpgMap->ammo_per_pickup ?? 3)) }},
+        shieldPickupCount: {{ \Illuminate\Support\Js::from((int) ($rpgMap->shield_pickups_count ?? 1)) }},
+        ammoPickupCount: {{ \Illuminate\Support\Js::from((int) ($rpgMap->ammo_pickups_count ?? 2)) }},
         pickupRespawnSeconds: 8,
         
         // Enemies
-        enemies: JSON.parse(JSON.stringify(@json($enemies))),
-        enemyInitial: @json($enemies),
+        enemies: JSON.parse(JSON.stringify({{ \Illuminate\Support\Js::from($enemies) }})),
+        enemyInitial: {{ \Illuminate\Support\Js::from($enemies) }},
         enemyTimer: null,
         caughtFlash: false,
         catchCount: 0,
 
         // Boss (mode Petualangan)
-        boss: @json($boss),
-        bossDefeated: @json($bossDefeated ?? false),
+        boss: {{ \Illuminate\Support\Js::from($boss) }},
+        bossDefeated: {{ \Illuminate\Support\Js::from($bossDefeated ?? false) }},
         bossHp: 0,
         bossMaxHp: 0,
         bossX: 0,
@@ -1178,7 +1234,7 @@ function rpgGame() {
         shieldActive: false,
         shieldSecondsLeft: 0,
         shieldTimer: null,
-        ammo: 0,
+        ammo: {{ \Illuminate\Support\Js::from(($inkwaveMode ?? false) ? 100 : 0) }},
         pickups: { shield: [], ammo: [] },
         pickupRespawnTimers: [],
         shotFlash: null,
@@ -1239,10 +1295,16 @@ function rpgGame() {
             window.pkgSiswaRpg3dState = () => this.getThreeState();
             window.pkgSiswaRpg3dControls = {
                 move: ({ dx, dy }) => this.movePlayer(Number(dx || 0), Number(dy || 0)),
+                syncInkWavePosition: ({ x, y }) => this.syncInkWavePosition(Number(x), Number(y)),
                 shoot: ({ dx, dy }) => this.shootDirection(Number(dx || 0), Number(dy || 0)),
+                shootInkWave: (detail = {}) => this.shootInkWaveTarget(detail.targetId ?? null, detail),
+                retryInkWave: () => this.retryInkWaveCombat(),
+                enemyDamage: ({ amount }) => this.applyInkWaveDamage(Number(amount || 0), 'projectile'),
                 answer: ({ index }) => this.submitAnswer(Number(index || 0)),
                 closeNpc: () => this.closeDialog(),
-                view2d: () => this.setViewMode('2d'),
+                view2d: () => {
+                    if (!this.inkwaveMode) this.setViewMode('2d');
+                },
                 reset: () => this.resetGame(),
                 dash: () => this.useDash(),
                 ulti: () => this.useUlti(),
@@ -1263,7 +1325,13 @@ function rpgGame() {
             window.addEventListener('resize', this.resizeHandler);
             window.addEventListener('orientationchange', this.resizeHandler);
 
-            this.enemies = (this.enemies || []).map(enemy => this.normalizeEnemy(enemy));
+            if (this.inkwaveMode) {
+                this.initializeInkWaveTeams();
+                this.startInkWaveMatchTimer();
+                this.startInkWaveInkTank();
+            } else {
+                this.enemies = (this.enemies || []).map(enemy => this.normalizeEnemy(enemy));
+            }
             this.enemyInitial = JSON.parse(JSON.stringify(this.enemies));
             this.generatePickups();
             this.initBoss();
@@ -1299,6 +1367,10 @@ function rpgGame() {
             if (this.pollTimer) clearInterval(this.pollTimer);
             if (this.joystickTimer) clearInterval(this.joystickTimer);
             if (this.enemyTimer) clearInterval(this.enemyTimer);
+            if (this.inkwaveQuestionTimer) clearInterval(this.inkwaveQuestionTimer);
+            if (this.inkwaveMatchTimer) clearInterval(this.inkwaveMatchTimer);
+            if (this.inkwaveInkTimer) clearInterval(this.inkwaveInkTimer);
+            if (this.inkwaveRespawnTimer) clearInterval(this.inkwaveRespawnTimer);
             if (this.shieldTimer) clearInterval(this.shieldTimer);
             if (this.bossTimer) clearInterval(this.bossTimer);
             if (this.bossRespawnTimer) clearTimeout(this.bossRespawnTimer);
@@ -1337,6 +1409,9 @@ function rpgGame() {
         },
 
         resolveStoredViewMode() {
+            if (this.inkwaveMode) {
+                return '3d';
+            }
             // Prioritas: query param ?mode= dari daftar peta (tombol Main 3D / 2D).
             try {
                 const params = new URLSearchParams(window.location.search);
@@ -1356,6 +1431,10 @@ function rpgGame() {
         },
 
         setViewMode(mode) {
+            if (this.inkwaveMode) {
+                this.viewMode = '3d';
+                return;
+            }
             this.viewMode = mode === '3d' ? '3d' : '2d';
 
             try {
@@ -1457,14 +1536,16 @@ function rpgGame() {
                 this.shootDirection(Number(detail.dx || 0), Number(detail.dy || 0));
             });
 
-            scene.addEventListener('rpg3d:view2d', () => this.setViewMode('2d'));
+            scene.addEventListener('rpg3d:view2d', () => {
+                if (!this.inkwaveMode) this.setViewMode('2d');
+            });
         },
 
         getThreeState() {
             return {
                 map: {
                     grid_size: this.gridSize,
-                    background_theme: '{{ $rpgMap->background_theme }}',
+                    background_theme: {{ \Illuminate\Support\Js::from($rpgMap->background_theme) }},
                     difficulty: this.difficulty,
                 },
                 session: this.session,
@@ -1482,6 +1563,8 @@ function rpgGame() {
                     avatar: this.resolveEnemyAvatar(enemy.avatar),
                 })),
                 pickups: this.pickups,
+                territory: this.inkwaveTerritory,
+                inkwaveMatch: this.inkwaveMatch,
                 onlinePlayers: (this.onlinePlayers || []).map(player => ({
                     ...player,
                     avatar_display: this.resolvePlayerAvatar(player.avatar_display || player.avatar),
@@ -1489,6 +1572,27 @@ function rpgGame() {
                 shieldActive: this.shieldActive,
                 shieldSecondsLeft: this.shieldSecondsLeft,
                 ammo: this.ammo,
+                inkwaveInk: this.inkwaveMode ? {
+                    current: this.ammo,
+                    max: this.inkwaveInkMax,
+                    shotCost: this.inkwaveInkShotCost,
+                    reloadState: this.inkwaveInkReloadState,
+                    reloadProgress: this.inkwaveInkReloadProgress,
+                    low: this.ammo <= this.inkwaveInkShotCost * 2,
+                } : null,
+                inkwaveCombat: this.inkwaveMode ? {
+                    health: this.inkwaveHealth,
+                    maxHealth: this.inkwaveMaxHealth,
+                    shield: this.inkwaveShield,
+                    maxShield: this.inkwaveMaxShield,
+                    respawnOpen: this.inkwaveRespawnOpen,
+                    respawnSeconds: this.inkwaveRespawnSeconds,
+                    hit: Date.now() < this.inkwaveHitUntil,
+                    spawnProtected: Date.now() < this.inkwaveSpawnProtectionUntil,
+                    locked: this.inkwavePaused || this.showNpcDialog || this.inkwaveRespawnOpen || this.inkwaveMatchCompleted,
+                    challengeLabel: this.currentNpc?.challenge_label || 'Siap',
+                } : null,
+                inkwaveTeams: this.inkwaveMode ? this.inkwaveTeams : null,
                 boss: this.bossActive && this.boss ? {
                     avatar: this.boss.avatar,
                     nama: this.boss.nama,
@@ -1524,9 +1628,12 @@ function rpgGame() {
                 currentNpc: this.currentNpc,
                 answerResult: this.answerResult,
                 submittingAnswer: this.submittingAnswer,
+                inkwaveQuestionSecondsLeft: this.inkwaveQuestionSecondsLeft,
                 completionOpen: this.showCompletion,
-                mapName: @json($rpgMap->nama),
-                mapListUrl: @json(($previewMode ?? false) ? route('admin.rpg.index') : route('siswa.rpg.index')),
+                inkwaveSummaryOpen: this.inkwaveMatchCompleted,
+                inkwaveSummary: this.inkwaveSummary,
+                mapName: {{ \Illuminate\Support\Js::from($rpgMap->nama) }},
+                mapListUrl: {{ \Illuminate\Support\Js::from(($previewMode ?? false) ? route('admin.rpg.index') : route('siswa.rpg.index')) }},
             };
         },
 
@@ -1553,7 +1660,7 @@ function rpgGame() {
         },
 
         guideStorageKey() {
-            return 'pkg-rpg-siswa-guide-map-{{ $rpgMap->id }}';
+            return 'pkg-rpg-siswa-guide-map-' + {{ \Illuminate\Support\Js::from($rpgMap->id) }};
         },
 
         syncViewportMode() {
@@ -1688,28 +1795,32 @@ function rpgGame() {
             if (!this.enemies || this.enemies.length === 0) return;
             const speed = 250;
             this.enemyTimer = setInterval(() => {
-                if (this.showNpcDialog || this.showCompletion || this.showGuideModal) return;
+                if (this.showNpcDialog || this.showCompletion || this.showGuideModal || this.inkwavePaused || this.inkwaveMatchCompleted) return;
                 // Player is safe on NPC tile
                 if (this.isNpcTile(this.session.pos_x, this.session.pos_y)) return;
                 this.moveEnemies();
+                if (this.inkwaveMode) this.checkInkWaveProximity();
                 if (!this.checkEnemyCatch()) {
+                    if (this.inkwaveMode) this.inkwaveEnemyFireTick();
                     this.tryAutoShoot();
                 }
             }, speed);
         },
 
         moveEnemies() {
+            if (this.inkwaveMode) {
+                this.updateInkWaveActors(0.25);
+                return;
+            }
+
+            // Adventure keeps its original cell-based AI isolated from InkWave steering.
             const now = Date.now();
             const px = this.session.pos_x, py = this.session.pos_y;
             this.enemies.forEach(enemy => {
                 const moveInterval = this.getEnemyMoveInterval(enemy);
-                if (enemy._nextMoveAt && now < enemy._nextMoveAt) {
-                    return;
-                }
-
+                if (enemy._nextMoveAt && now < enemy._nextMoveAt) return;
                 const nextMove = this.pickEnemyStep(enemy, px, py);
                 enemy._nextMoveAt = now + moveInterval;
-
                 if (nextMove) {
                     enemy._lastX = enemy.x;
                     enemy._lastY = enemy.y;
@@ -1719,12 +1830,138 @@ function rpgGame() {
             });
         },
 
+        updateInkWaveActors(delta) {
+            if (!this.inkwaveMode) return;
+            const now = Date.now();
+            const player = { x: Number(this.session.pos_x), y: Number(this.session.pos_y) };
+            this.enemies.slice(0, this.inkwaveTeamSize).forEach((actor, index) => {
+                this.steerInkWaveActor(actor, player, delta, now, 'rival', index);
+            });
+            (this.inkwaveTeams.pkg || []).filter(actor => !actor.isPlayer).slice(0, this.inkwaveTeamSize - 1).forEach((actor, index) => {
+                const target = this.nearestInkWaveRival(actor, 6.5);
+                this.steerInkWaveActor(actor, target || player, delta, now, 'pkg', index);
+                if (target) this.inkwaveAllyFire(actor, target, now);
+            });
+            this.stepInkWaveAllyProjectiles(delta);
+        },
+
+        nearestInkWaveRival(actor, range) {
+            return (this.enemies || []).map(enemy => ({
+                enemy,
+                distance: Math.hypot(Number(enemy.worldX ?? enemy.x) - Number(actor.worldX), Number(enemy.worldZ ?? enemy.y) - Number(actor.worldZ)),
+            })).filter(item => item.distance <= range && this.inkwaveHasLineOfSight(actor.worldX, actor.worldZ, item.enemy.worldX ?? item.enemy.x, item.enemy.worldZ ?? item.enemy.y))
+                .sort((a, b) => a.distance - b.distance)[0]?.enemy || null;
+        },
+
+        inkwaveAllyFire(ally, target, now) {
+            if (now < Number(ally._nextShotAt || 0) || this.inkwavePaused || this.showNpcDialog || this.inkwaveMatchCompleted) return;
+            const dx = Number(target.worldX ?? target.x) - Number(ally.worldX);
+            const dz = Number(target.worldZ ?? target.y) - Number(ally.worldZ);
+            const length = Math.hypot(dx, dz) || 1;
+            ally._nextShotAt = now + 1150 + (Number(ally.slot || 0) * 90);
+            if (this.inkwaveAllyProjectiles.length >= this.inkwaveAllyProjectileCap) this.inkwaveAllyProjectiles.shift();
+            this.inkwaveAllyProjectiles.push({ x: Number(ally.worldX), y: Number(ally.worldZ), dx: dx / length, dy: dz / length, ttl: 1.15, targetSlot: Number(target.bot_slot || 0) });
+            document.getElementById('siswa-rpg-3d-scene')?.__pkgRpgThreeScene?.fireInkWaveAllyShot?.(ally.worldX, ally.worldZ, target.worldX ?? target.x, target.worldZ ?? target.y);
+        },
+
+        stepInkWaveAllyProjectiles(delta) {
+            const alive = [];
+            for (const shot of this.inkwaveAllyProjectiles) {
+                const previousX = shot.x, previousY = shot.y;
+                shot.x += shot.dx * 5.2 * delta;
+                shot.y += shot.dy * 5.2 * delta;
+                shot.ttl -= delta;
+                if (this.inkwaveSegmentBlocked(previousX, previousY, shot.x, shot.y)) continue;
+                const index = this.enemies.findIndex(enemy => {
+                    const ex = Number(enemy.worldX ?? enemy.x), ey = Number(enemy.worldZ ?? enemy.y);
+                    const vx = shot.x - previousX, vy = shot.y - previousY;
+                    const lengthSq = (vx * vx) + (vy * vy);
+                    const t = lengthSq ? Math.max(0, Math.min(1, (((ex - previousX) * vx) + ((ey - previousY) * vy)) / lengthSq)) : 0;
+                    return Math.hypot(ex - (previousX + vx * t), ey - (previousY + vy * t)) <= 0.42;
+                });
+                if (index !== -1) {
+                    const defeated = { ...this.enemies[index] };
+                    this.enemies.splice(index, 1);
+                    this.scheduleEnemyRespawn(defeated);
+                    continue; // Ally defeats are local combat only: no encounter, question, or points.
+                }
+                if (shot.ttl > 0) alive.push(shot);
+            }
+            this.inkwaveAllyProjectiles = alive.slice(-this.inkwaveAllyProjectileCap);
+        },
+
+        inkwaveSegmentBlocked(fromX, fromY, toX, toY) {
+            const steps = Math.max(1, Math.ceil(Math.hypot(toX - fromX, toY - fromY) / 0.25));
+            for (let step = 1; step <= steps; step++) {
+                const ratio = step / steps;
+                if (this.isObstacle(Math.round(fromX + ((toX - fromX) * ratio)), Math.round(fromY + ((toY - fromY) * ratio)))) return true;
+            }
+            return false;
+        },
+
+        steerInkWaveActor(actor, player, delta, now, team, index) {
+            if (!Number.isFinite(actor.worldX)) actor.worldX = Number(actor.x || 0);
+            if (!Number.isFinite(actor.worldZ)) actor.worldZ = Number(actor.y || 0);
+            const dx = player.x - actor.worldX;
+            const dz = player.y - actor.worldZ;
+            const distance = Math.max(0.001, Math.hypot(dx, dz));
+            if (now >= Number(actor.thinkCooldown || 0)) {
+                if (team === 'rival') actor.objective = distance < 1.5 ? 'retreat' : (distance < 5.5 ? (index % 2 ? 'strafe' : 'chase') : 'patrol');
+                else actor.objective = distance > 4.5 ? 'advance' : (distance < 1.4 ? 'retreat' : (index % 2 ? 'support' : 'patrol'));
+                actor.state = actor.objective;
+                actor.thinkCooldown = now + 700 + ((Number(actor.slot || actor.bot_slot || index) % 3) * 140);
+            }
+
+            const sign = index % 2 ? 1 : -1;
+            let desiredX = dx / distance;
+            let desiredZ = dz / distance;
+            if (actor.objective === 'retreat') { desiredX *= -1; desiredZ *= -1; }
+            if (actor.objective === 'strafe' || actor.objective === 'support') {
+                const forwardWeight = actor.objective === 'support' ? 0.35 : 0.18;
+                [desiredX, desiredZ] = [(desiredX * forwardWeight) - (desiredZ * sign), (desiredZ * forwardWeight) + (desiredX * sign)];
+            }
+            if (actor.objective === 'patrol') {
+                const phase = ((Number(actor.slot || actor.bot_slot || index) * 1.7) + (now / 2600));
+                desiredX = Math.cos(phase);
+                desiredZ = Math.sin(phase);
+            }
+            const length = Math.max(1, Math.hypot(desiredX, desiredZ));
+            const speedBase = team === 'pkg' ? 0.82 : (actor.speed_level === 'fast' ? 1.18 : (actor.speed_level === 'slow' ? 0.72 : 0.94));
+            const targetVX = (desiredX / length) * speedBase;
+            const targetVZ = (desiredZ / length) * speedBase;
+            const blend = Math.min(1, delta * 4.5);
+            actor.velocityX += (targetVX - actor.velocityX) * blend;
+            actor.velocityZ += (targetVZ - actor.velocityZ) * blend;
+            this.slideInkWaveActor(actor, actor.velocityX * delta, actor.velocityZ * delta);
+            actor.facing = Math.atan2(actor.velocityX, actor.velocityZ);
+            actor.x = Math.max(0, Math.min(this.gridSize - 1, Math.round(actor.worldX)));
+            actor.y = Math.max(0, Math.min(this.gridSize - 1, Math.round(actor.worldZ)));
+        },
+
+        slideInkWaveActor(actor, dx, dz) {
+            const canOccupy = (x, y) => x >= 0 && y >= 0 && x <= this.gridSize - 1 && y <= this.gridSize - 1
+                && !this.isObstacle(Math.round(x), Math.round(y));
+            const nextX = actor.worldX + dx;
+            const nextZ = actor.worldZ + dz;
+            if (canOccupy(nextX, actor.worldZ)) actor.worldX = nextX;
+            else actor.velocityX = 0;
+            if (canOccupy(actor.worldX, nextZ)) actor.worldZ = nextZ;
+            else actor.velocityZ = 0;
+        },
+
         checkEnemyCatch() {
             const px = this.session.pos_x, py = this.session.pos_y;
             // Player is safe on NPC tiles
             if (this.isNpcTile(px, py)) return false;
             if (this.showNpcDialog) return false;
-            if (this.enemies.some(e => e.x === px && e.y === py)) {
+            const caught = this.inkwaveMode
+                ? this.enemies.some(enemy => Math.hypot(Number(enemy.worldX ?? enemy.x) - px, Number(enemy.worldZ ?? enemy.y) - py) < 0.55)
+                : this.enemies.some(enemy => enemy.x === px && enemy.y === py);
+            if (caught) {
+                if (this.inkwaveMode) {
+                    this.applyInkWaveDamage(28, 'contact');
+                    return true;
+                }
                 if (this.shieldActive) {
                     this.clearShieldState();
                     this.enemies = JSON.parse(JSON.stringify(this.enemyInitial));
@@ -1744,7 +1981,7 @@ function rpgGame() {
                 this.catchCount++;
 
                 if (!this.previewMode) {
-                    fetch("{{ route('siswa.rpg.move', $rpgMap) }}", {
+                    fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.move', $rpgMap)) }}, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content, 'Accept': 'application/json' },
                         body: JSON.stringify({ pos_x: 0, pos_y: 0 })
@@ -2179,7 +2416,7 @@ function rpgGame() {
                     this.bossDefeated = true;
                     this.notifyPlayer('Mode coba: bos dikalahkan (poin tidak dihitung).', 'success');
                 } else {
-                    fetch("{{ route('siswa.rpg.boss-defeat', $rpgMap) }}", {
+                    fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.boss-defeat', $rpgMap)) }}, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -2332,6 +2569,67 @@ function rpgGame() {
             return Number.isFinite(raw) && raw >= 1 && raw <= choices.length && selected === raw - 1;
         },
 
+        initializeInkWaveTeams() {
+            const walkable = [];
+            for (let y = 0; y < this.gridSize; y++) {
+                for (let x = 0; x < this.gridSize; x++) {
+                    if (!this.isObstacle(x, y) && !this.isNpcTile(x, y)) walkable.push({ x, y });
+                }
+            }
+            const byOwnEnd = [...walkable].sort((a, b) => a.y - b.y || a.x - b.x);
+            const byRivalEnd = [...walkable].sort((a, b) => b.y - a.y || a.x - b.x);
+            const zoneDepth = Math.max(1, Math.ceil(this.gridSize * 0.25));
+            const ownZone = byOwnEnd.filter(tile => tile.y < zoneDepth);
+            const rivalZone = byRivalEnd.filter(tile => tile.y >= this.gridSize - zoneDepth);
+            const ownTiles = (ownZone.length >= this.inkwaveTeamSize ? ownZone : byOwnEnd).slice(0, this.inkwaveTeamSize);
+            const minimumCrossDistance = Math.max(3, Math.floor(this.gridSize * 0.5));
+            const oppositeCandidates = rivalZone.filter(tile => ownTiles.every(own => Math.hypot(tile.x - own.x, tile.y - own.y) >= minimumCrossDistance));
+            const rivalTiles = (oppositeCandidates.length >= this.inkwaveTeamSize ? oppositeCandidates : rivalZone)
+                .filter(tile => !ownTiles.some(own => own.x === tile.x && own.y === tile.y)).slice(0, this.inkwaveTeamSize);
+            const ownSpawn = ownTiles[0] || byOwnEnd[0] || { x: 0, y: 0 };
+            this.inkwaveOwnSpawnTiles = ownTiles.length ? ownTiles : [ownSpawn];
+            this.inkwaveSpawn = ownSpawn;
+            this.session.pos_x = ownSpawn.x;
+            this.session.pos_y = ownSpawn.y;
+            // Same-side fallback is only possible when no opposite walkable zone exists.
+            this.inkwaveEnemySpawnTiles = rivalTiles.length ? rivalTiles : byRivalEnd.filter(tile => !this.inkwaveOwnSpawnTiles.some(own => own.x === tile.x && own.y === tile.y)).slice(0, this.inkwaveTeamSize);
+
+            const sources = (this.enemies || []).length ? this.enemies : [{ avatar: 'enemy_slime' }];
+            this.enemies = Array.from({ length: this.inkwaveTeamSize }, (_, index) => this.normalizeEnemy({
+                ...sources[index % sources.length],
+                ...this.inkwaveEnemySpawnTiles[index % this.inkwaveEnemySpawnTiles.length],
+                team: 'rival',
+                bot_slot: index + 1,
+            }));
+            this.inkwaveTeams = {
+                pkg: ownTiles.map((tile, index) => ({
+                    ...tile,
+                    slot: index + 1,
+                    isPlayer: index === 0,
+                    team: 'pkg',
+                    worldX: Number(tile.x),
+                    worldZ: Number(tile.y),
+                    velocityX: 0,
+                    velocityZ: 0,
+                    facing: 0,
+                    objective: index === 0 ? 'player' : 'advance',
+                    state: index === 0 ? 'player' : 'advance',
+                    thinkCooldown: 0,
+                })),
+                rival: this.enemies.map(enemy => ({ slot: enemy.bot_slot, team: 'rival' })),
+            };
+            this.persistInkWaveSpawn(ownSpawn);
+        },
+
+        persistInkWaveSpawn(spawn) {
+            if (this.previewMode) return;
+            fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.move', $rpgMap)) }}, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content, 'Accept': 'application/json' },
+                body: JSON.stringify({ pos_x: spawn.x, pos_y: spawn.y })
+            }).catch(error => console.error('InkWave spawn sync failed', error));
+        },
+
         normalizeEnemy(enemy) {
             const x = Number(enemy?.x ?? 0);
             const y = Number(enemy?.y ?? 0);
@@ -2339,7 +2637,11 @@ function rpgGame() {
             return {
                 x,
                 y,
+                id: enemy?.id,
+                encounter_id: enemy?.encounter_id,
                 avatar: enemy?.avatar,
+                team: enemy?.team || null,
+                bot_slot: Number(enemy?.bot_slot || 0),
                 speed_level: ['slow', 'normal', 'fast'].includes(enemy?.speed_level) ? enemy.speed_level : 'normal',
                 intelligence_level: ['low', 'normal', 'high'].includes(enemy?.intelligence_level) ? enemy.intelligence_level : 'normal',
                 _lastX: Number(enemy?._lastX ?? x),
@@ -2348,6 +2650,15 @@ function rpgGame() {
                 _patrolDirection: Number(enemy?._patrolDirection) === -1 ? -1 : 1,
                 _alertedUntil: Number(enemy?._alertedUntil || 0),
                 _nextMoveAt: Number(enemy?._nextMoveAt || 0),
+                _nextShotAt: Number(enemy?._nextShotAt || 0),
+                worldX: Number(enemy?.worldX ?? x),
+                worldZ: Number(enemy?.worldZ ?? y),
+                velocityX: Number(enemy?.velocityX || 0),
+                velocityZ: Number(enemy?.velocityZ || 0),
+                facing: Number(enemy?.facing || 0),
+                objective: enemy?.objective || 'patrol',
+                state: enemy?.state || 'patrol',
+                thinkCooldown: Number(enemy?.thinkCooldown || 0),
             };
         },
 
@@ -2381,6 +2692,7 @@ function rpgGame() {
             if (shieldIndex !== -1) {
                 const pickup = { ...this.pickups.shield.splice(shieldIndex, 1)[0] };
                 this.activateShield();
+                if (this.inkwaveMode) this.inkwaveShield = this.inkwaveMaxShield;
                 this.playTone('shield');
                 this.notifyPlayer(`Tameng aktif ${this.shieldDurationSeconds} detik.`, 'success');
                 this.schedulePickupRespawn('shield', pickup);
@@ -2389,9 +2701,11 @@ function rpgGame() {
             const ammoIndex = (this.pickups.ammo || []).findIndex(item => item.x === x && item.y === y);
             if (ammoIndex !== -1) {
                 const pickup = { ...this.pickups.ammo.splice(ammoIndex, 1)[0] };
-                this.ammo += this.ammoPerPickup;
+                this.ammo = this.inkwaveMode
+                    ? Math.min(this.inkwaveInkMax, this.ammo + (this.ammoPerPickup * this.inkwaveInkShotCost))
+                    : this.ammo + this.ammoPerPickup;
                 this.playTone('pickup');
-                this.notifyPlayer(`Kamu mendapat ${this.ammoPerPickup} peluru.`, 'success');
+                this.notifyPlayer(this.inkwaveMode ? 'Tangki tinta bertambah.' : `Kamu mendapat ${this.ammoPerPickup} peluru.`, 'success');
                 this.tryAutoShoot();
                 this.schedulePickupRespawn('ammo', pickup);
             }
@@ -2445,6 +2759,7 @@ function rpgGame() {
             }
 
             this.shieldTimer = setInterval(() => {
+                if (this.inkwaveMode && this.inkwavePaused) return;
                 this.shieldSecondsLeft = Math.max(0, this.shieldSecondsLeft - 1);
 
                 if (this.shieldSecondsLeft <= 0) {
@@ -2472,8 +2787,161 @@ function rpgGame() {
             this.movePlayer(dx, dy);
         },
 
+        inkwaveHasLineOfSight(fromX, fromY, toX, toY) {
+            const distance = Math.max(Math.abs(toX - fromX), Math.abs(toY - fromY));
+            for (let step = 1; step < distance; step++) {
+                const x = Math.round(fromX + ((toX - fromX) * step / distance));
+                const y = Math.round(fromY + ((toY - fromY) * step / distance));
+                if (this.isObstacle(x, y)) return false;
+            }
+            return true;
+        },
+
+        inkwaveEnemyFireTick() {
+            if (!this.inkwaveMode || this.inkwaveRespawnOpen || this.inkwavePaused) return;
+            const now = Date.now();
+            const px = Number(this.session.pos_x), py = Number(this.session.pos_y);
+            // Stable array order and per-unit cooldown make this bounded and reproducible.
+            for (let index = 0; index < this.enemies.length; index++) {
+                const enemy = this.enemies[index];
+                const enemyX = Number(enemy.worldX ?? enemy.x);
+                const enemyZ = Number(enemy.worldZ ?? enemy.y);
+                const distance = Math.hypot(px - enemyX, py - enemyZ);
+                const range = enemy.intelligence_level === 'high' ? 6 : (enemy.intelligence_level === 'low' ? 4 : 5);
+                if (distance > range || now < enemy._nextShotAt || !this.inkwaveHasLineOfSight(enemyX, enemyZ, px, py)) continue;
+                const cooldown = enemy.speed_level === 'fast' ? 1500 : (enemy.speed_level === 'slow' ? 2600 : 2050);
+                enemy._nextShotAt = now + cooldown + (index * 90);
+                const scene = document.getElementById('siswa-rpg-3d-scene')?.__pkgRpgThreeScene;
+                scene?.fireInkWaveEnemyShot?.(enemyX, enemyZ, {
+                    damage: enemy.intelligence_level === 'high' ? 18 : 14,
+                    speed: 5.4,
+                    ttlMs: 1400,
+                });
+                break;
+            }
+        },
+
+        applyInkWaveDamage(amount, source = 'projectile') {
+            const now = Date.now();
+            if (!this.inkwaveMode || this.inkwaveRespawnOpen || this.inkwavePaused || this.showNpcDialog || this.inkwaveMatchCompleted) return;
+            if (now < this.inkwaveSpawnProtectionUntil || now < this.inkwaveDamageCooldownUntil) return;
+            this.inkwaveDamageCooldownUntil = now + (source === 'contact' ? 900 : 360);
+            let damage = Math.max(0, Number(amount || 0));
+            if (this.shieldActive && this.inkwaveShield > 0) {
+                const absorbed = Math.min(this.inkwaveShield, damage);
+                this.inkwaveShield -= absorbed;
+                damage -= absorbed;
+                if (this.inkwaveShield <= 0) this.clearShieldState();
+            }
+            this.inkwaveHealth = Math.max(0, this.inkwaveHealth - damage);
+            this.inkwaveHitUntil = Date.now() + 320;
+            this.caughtFlash = true;
+            setTimeout(() => { this.caughtFlash = false; }, 320);
+            this.playTone('hit');
+            if (this.inkwaveHealth <= 0) {
+                this.beginInkWaveRespawn();
+            }
+        },
+
+        beginInkWaveRespawn() {
+            if (!this.inkwaveMode || this.inkwaveRespawnOpen || this.showNpcDialog) return;
+            const scene = document.getElementById('siswa-rpg-3d-scene')?.__pkgRpgThreeScene;
+            scene?.resetInkWaveEvasionState?.();
+            scene?.clearInkWaveHostileShots?.();
+            this.inkwaveAllyProjectiles = [];
+            this.inkwaveRespawnOpen = true;
+            this.inkwavePaused = true;
+            this.inkwaveRespawnSeconds = 3;
+            if (this.inkwaveRespawnTimer) clearInterval(this.inkwaveRespawnTimer);
+            this.inkwaveRespawnTimer = setInterval(() => {
+                this.inkwaveRespawnSeconds = Math.max(0, this.inkwaveRespawnSeconds - 1);
+                if (this.inkwaveRespawnSeconds <= 0) this.retryInkWaveCombat();
+            }, 1000);
+            this.notifyPlayer('Kamu tumbang. Respawn di base PKG dalam 3 detik.', 'error');
+        },
+
+        retryInkWaveCombat() {
+            if (!this.inkwaveMode || !this.inkwaveRespawnOpen || this.inkwaveRespawnSeconds > 0) return;
+            if (this.inkwaveRespawnTimer) {
+                clearInterval(this.inkwaveRespawnTimer);
+                this.inkwaveRespawnTimer = null;
+            }
+            const spawn = this.findInkWaveSafeSpawn();
+            this.session.pos_x = spawn.x;
+            this.session.pos_y = spawn.y;
+            this.inkwaveHealth = this.inkwaveMaxHealth;
+            this.ammo = this.inkwaveInkMax;
+            this.inkwaveInkReloadState = 'full';
+            this.inkwaveInkReloadProgress = 1;
+            this.inkwaveShield = 0;
+            this.clearShieldState();
+            this.inkwaveRespawnOpen = false;
+            this.inkwaveRespawnSeconds = 0;
+            this.inkwaveSpawnProtectionUntil = Date.now() + this.inkwaveSpawnProtectionMs;
+            this.inkwaveDamageCooldownUntil = this.inkwaveSpawnProtectionUntil;
+            this.enemies.forEach((enemy, index) => { enemy._nextShotAt = this.inkwaveSpawnProtectionUntil + (index * 120); });
+            document.getElementById('siswa-rpg-3d-scene')?.__pkgRpgThreeScene?.clearInkWaveHostileShots?.();
+            this.inkwavePaused = false;
+            // Death only resets transient combat state; educational progress and territory stay intact.
+            this.focusThreeScene();
+            this.persistInkWaveSpawn(spawn);
+        },
+
+        findInkWaveSafeSpawn() {
+            const allies = (this.inkwaveTeams.pkg || []).filter(actor => !actor.isPlayer);
+            const candidates = [...(this.inkwaveOwnSpawnTiles || []), this.inkwaveSpawn].filter(Boolean)
+                .filter(tile => !this.isObstacle(tile.x, tile.y));
+            const score = tile => {
+                const rivalDistances = this.enemies.map(enemy => Math.hypot(Number(enemy.worldX ?? enemy.x) - tile.x, Number(enemy.worldZ ?? enemy.y) - tile.y));
+                const nearestRival = rivalDistances.length ? Math.min(...rivalDistances) : this.gridSize;
+                const lineOfSightPenalty = this.enemies.some(enemy => this.inkwaveHasLineOfSight(Number(enemy.worldX ?? enemy.x), Number(enemy.worldZ ?? enemy.y), tile.x, tile.y)) ? 4 : 0;
+                const occupiedPenalty = [...this.enemies, ...allies].some(actor => Math.hypot(Number(actor.worldX ?? actor.x) - tile.x, Number(actor.worldZ ?? actor.y) - tile.y) < 1.1) ? 20 : 0;
+                return nearestRival - lineOfSightPenalty - occupiedPenalty;
+            };
+            return candidates.sort((a, b) => score(b) - score(a))[0] || { x: 0, y: 0 };
+        },
+
+        shootInkWaveTarget(targetId, shot = {}) {
+            if (!this.inkwaveMode || this.showGuideModal || this.showNpcDialog || this.inkwaveRespawnOpen || this.inkwavePaused || this.inkwaveMatchCompleted) return;
+
+            // Projectile spawn consumes the client ink tank; encounter flow starts only on a later collision callback.
+            if (shot.bombProjectileOnly) {
+                const bombCost = 35;
+                if (this.ammo < bombCost) return;
+                this.ammo = Math.max(0, this.ammo - bombCost);
+                this.inkwaveInkLastShotAt = Date.now();
+                this.inkwaveInkReloadProgress = 0;
+                return;
+            }
+            if (shot.projectileOnly) {
+                if (this.ammo < this.inkwaveInkShotCost) {
+                    this.ammo = Math.max(0, this.ammo);
+                    this.inkwaveInkReloadState = this.isOnOwnInkTile() ? 'delay' : 'neutral';
+                    return;
+                }
+                this.ammo = Math.max(0, this.ammo - this.inkwaveInkShotCost);
+                this.inkwaveInkLastShotAt = Date.now();
+                this.inkwaveInkReloadProgress = 0;
+                return;
+            }
+            if (!shot.projectileHit || targetId === null) return;
+            if (!this.inkwaveProximityCompleted.has(Number(targetId))) {
+                this.notifyPlayer('Dekati NPC dan selesaikan tantangan pendekatan sebelum menyerang.', 'warning');
+                return;
+            }
+
+            const targetIndex = this.enemies.findIndex(enemy => Number(enemy.encounter_id) === Number(targetId));
+            if (targetIndex === -1) return;
+            const defeatedEnemy = { ...this.enemies[targetIndex] };
+            this.inkwaveProximityCompleted.delete(Number(defeatedEnemy.encounter_id));
+            this.flashShotAt(defeatedEnemy.x, defeatedEnemy.y);
+            this.enemies.splice(targetIndex, 1);
+            this.handleEnemyDefeated(defeatedEnemy);
+            this.scheduleEnemyRespawn(defeatedEnemy);
+        },
+
         shootDirection(dx, dy) {
-            if (this.showGuideModal) return;
+            if (this.showGuideModal || this.inkwavePaused || this.inkwaveMatchCompleted) return;
 
             // Prioritas: kalau ada bos aktif, peluru tak terbatas untuk melawan bos.
             if (this.bossActive && this.boss) {
@@ -2508,7 +2976,7 @@ function rpgGame() {
                 const defeatedEnemy = { ...this.enemies[targetIndex] };
                 this.flashShotAt(defeatedEnemy.x, defeatedEnemy.y);
                 this.enemies.splice(targetIndex, 1);
-                this.notifyPlayer('Musuh berhasil dikalahkan.', 'success');
+                this.handleEnemyDefeated(defeatedEnemy);
                 this.scheduleEnemyRespawn(defeatedEnemy);
             } else {
                 this.notifyPlayer('Tembakan meleset.', 'warning');
@@ -2517,8 +2985,55 @@ function rpgGame() {
             this.actionMode = 'move';
         },
 
+        isOnOwnInkTile() {
+            const x = Math.round(Number(this.session.pos_x || 0));
+            const y = Math.round(Number(this.session.pos_y || 0));
+            return this.inkwaveTerritory?.cells?.[`${x}:${y}`] === 'pkg';
+        },
+
+        startInkWaveInkTank() {
+            if (!this.inkwaveMode) return;
+            if (this.inkwaveInkTimer) clearInterval(this.inkwaveInkTimer);
+            let lastTickAt = Date.now();
+            this.inkwaveInkTimer = setInterval(() => {
+                const now = Date.now();
+                const elapsed = Math.min(0.25, (now - lastTickAt) / 1000);
+                lastTickAt = now;
+                if (this.inkwavePaused || this.inkwaveMatchCompleted || this.showNpcDialog || this.ammo >= this.inkwaveInkMax) {
+                    this.inkwaveInkReloadState = this.ammo >= this.inkwaveInkMax ? 'full' : 'paused';
+                    this.inkwaveInkReloadProgress = this.ammo >= this.inkwaveInkMax ? 1 : 0;
+                    return;
+                }
+
+                const scene = document.getElementById('siswa-rpg-3d-scene')?.__pkgRpgThreeScene;
+                const movingSlowly = !scene?.playerMotion?.moving || scene.playerVelocity.lengthSq() <= 4.7;
+                if (!this.isOnOwnInkTile()) {
+                    this.inkwaveInkReloadState = 'neutral';
+                    this.inkwaveInkReloadProgress = 0;
+                    return;
+                }
+                if (!movingSlowly) {
+                    this.inkwaveInkReloadState = 'moving';
+                    this.inkwaveInkReloadProgress = 0;
+                    return;
+                }
+
+                const delayElapsed = now - this.inkwaveInkLastShotAt;
+                if (delayElapsed < this.inkwaveInkRechargeDelayMs) {
+                    this.inkwaveInkReloadState = 'delay';
+                    this.inkwaveInkReloadProgress = delayElapsed / this.inkwaveInkRechargeDelayMs;
+                    return;
+                }
+
+                this.inkwaveInkReloadState = 'reloading';
+                this.inkwaveInkReloadProgress = Math.min(1, this.ammo / this.inkwaveInkMax);
+                this.ammo = Math.min(this.inkwaveInkMax, this.ammo + (this.inkwaveInkRechargePerSecond * elapsed));
+            }, 100);
+        },
+
         tryAutoShoot() {
-            if (this.ammo <= 0 || this.showNpcDialog || this.showCompletion || this.showGuideModal) return false;
+            // InkWave shots always pass through the tank cost and manual aim path.
+            if (this.inkwaveMode || this.ammo <= 0 || this.showNpcDialog || this.showCompletion || this.showGuideModal) return false;
 
             const target = this.findAutoShootTarget(3);
             if (!target) return false;
@@ -2531,8 +3046,103 @@ function rpgGame() {
             this.playTone('shoot');
             this.scheduleEnemyRespawn(defeatedEnemy);
             this.actionMode = 'move';
-            this.notifyPlayer('Peluru otomatis ditembakkan ke musuh terdekat.', 'success');
+            this.handleEnemyDefeated(defeatedEnemy);
             return true;
+        },
+
+        async handleEnemyDefeated(enemy) {
+            if (!this.inkwaveMode) {
+                this.notifyPlayer('Musuh berhasil dikalahkan.', 'success');
+                return;
+            }
+
+            await this.requestInkWaveQuestion(enemy, 'defeat');
+        },
+
+        checkInkWaveProximity() {
+            if (!this.inkwaveMode || this.inkwavePaused || this.showNpcDialog || this.inkwaveEncounterPending || this.inkwaveMatchCompleted) return;
+            const px = Number(this.session.pos_x), py = Number(this.session.pos_y);
+            let nearest = null;
+            for (const enemy of this.enemies) {
+                const id = Number(enemy.encounter_id);
+                const distance = Math.hypot(px - Number(enemy.worldX ?? enemy.x), py - Number(enemy.worldZ ?? enemy.y));
+                if (distance > this.inkwaveProximityDistance + 1) this.inkwaveProximityTriggered.delete(id);
+                if (distance <= this.inkwaveProximityDistance && !this.inkwaveProximityTriggered.has(id)
+                    && (!nearest || distance < nearest.distance)) nearest = { enemy, distance };
+            }
+            if (!nearest) return;
+            this.inkwaveProximityTriggered.add(Number(nearest.enemy.encounter_id));
+            this.requestInkWaveQuestion(nearest.enemy, 'proximity');
+        },
+
+        async requestInkWaveQuestion(enemy, eventKind) {
+            if (this.inkwaveEncounterPending || this.showNpcDialog || this.inkwaveMatchCompleted) return;
+            this.inkwaveEncounterPending = true;
+            this.inkwavePaused = true;
+            try {
+                const headers = {
+                    'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json'
+                };
+                const encounterResponse = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.inkwave.encounter', $rpgMap)) }}, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                        target_id: enemy.encounter_id,
+                        event_kind: eventKind,
+                        x: Math.round(Number(enemy.worldX ?? enemy.x)),
+                        y: Math.round(Number(enemy.worldZ ?? enemy.y)),
+                        ...(eventKind === 'proximity' ? {
+                            player_x: Math.round(Number(this.session.pos_x)),
+                            player_y: Math.round(Number(this.session.pos_y)),
+                        } : {}),
+                    })
+                });
+                const encounter = await encounterResponse.json();
+                if (!encounterResponse.ok || !encounter.encounter_token) {
+                    throw new Error(encounter.message || 'Encounter InkWave tidak diterima.');
+                }
+                this.inkwaveTerritory = encounter.territory || this.inkwaveTerritory;
+                const response = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.inkwave.question', $rpgMap)) }}, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ encounter_token: encounter.encounter_token })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.question) {
+                    const error = new Error(data.message || 'Pertanyaan tidak tersedia.');
+                    error.completed = !!data.completed;
+                    error.summary = data.summary || null;
+                    throw error;
+                }
+                const question = data.question;
+                const issuedKind = data.event_kind || eventKind;
+                this.currentNpc = {
+                    id: question.id,
+                    nama: question.nama,
+                    avatar: question.avatar,
+                    avatar_display: question.avatar,
+                    pertanyaan: question.pertanyaan,
+                    pilihan_jawaban: question.answers.map(answer => answer.text),
+                    poin: question.poin,
+                    time_limit_seconds: question.time_limit_seconds,
+                    event_kind: issuedKind,
+                    challenge_label: issuedKind === 'proximity' ? 'Tantangan pendekatan' : 'Tantangan kemenangan',
+                };
+                this.answerResult = null;
+                this.showNpcDialog = true;
+                this.startInkWaveQuestionTimer(question.time_limit_seconds);
+            } catch (error) {
+                if (error.completed && error.summary) {
+                    this.finishInkWaveMatch(error.summary);
+                } else {
+                    this.inkwavePaused = false;
+                    this.notifyPlayer(error.message || 'Gagal mengambil pertanyaan.', 'error');
+                }
+            } finally {
+                this.inkwaveEncounterPending = false;
+            }
         },
 
         findAutoShootTarget(maxRange = 3) {
@@ -2558,12 +3168,14 @@ function rpgGame() {
         },
 
         scheduleEnemyRespawn(enemy) {
-            const respawnTarget = this.findEnemyRespawnTile();
+            const respawnTarget = this.inkwaveMode ? this.findInkWaveRivalSpawnTile() : this.findEnemyRespawnTile();
             if (!respawnTarget) return;
 
             setTimeout(() => {
+                if (this.inkwaveMode && this.enemies.length >= this.inkwaveTeamSize) return;
                 this.enemies.push({
                     ...enemy,
+                    team: this.inkwaveMode ? 'rival' : enemy.team,
                     x: respawnTarget.x,
                     y: respawnTarget.y,
                     _lastX: respawnTarget.x,
@@ -2571,9 +3183,28 @@ function rpgGame() {
                     _alerted: false,
                     _alertedUntil: 0,
                     _nextMoveAt: Date.now() + this.getEnemyMoveInterval(enemy),
+                    worldX: Number(respawnTarget.x),
+                    worldZ: Number(respawnTarget.y),
+                    velocityX: 0,
+                    velocityZ: 0,
+                    facing: 0,
+                    objective: this.inkwaveMode ? 'patrol' : enemy.objective,
+                    state: this.inkwaveMode ? 'patrol' : enemy.state,
+                    thinkCooldown: 0,
                 });
             }, 900);
         },
+
+        findInkWaveRivalSpawnTile() {
+            const actors = [...this.enemies, ...(this.inkwaveTeams.pkg || []), { worldX: this.session.pos_x, worldZ: this.session.pos_y }];
+            const candidates = (this.inkwaveEnemySpawnTiles || []).filter(tile => !this.isObstacle(tile.x, tile.y));
+            const safe = candidates.filter(tile => actors.every(actor => Math.hypot(Number(actor.worldX ?? actor.x) - tile.x, Number(actor.worldZ ?? actor.y) - tile.y) >= 1.5));
+            const pool = safe.length ? safe : candidates;
+            return pool.sort((a, b) => {
+                const distance = tile => Math.hypot(Number(this.session.pos_x) - tile.x, Number(this.session.pos_y) - tile.y);
+                return distance(b) - distance(a);
+            })[0] || null;
+        }
 
         findEnemyRespawnTile() {
             const candidates = [];
@@ -2741,7 +3372,7 @@ function rpgGame() {
                 return;
             }
             try {
-                const res = await fetch("{{ route('siswa.rpg.reset', $rpgMap) }}", {
+                const res = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.reset', $rpgMap)) }}, {
                     method: 'POST',
                     headers: { 'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content, 'Accept': 'application/json' }
                 });
@@ -2772,8 +3403,19 @@ function rpgGame() {
             }
         },
 
+        syncInkWavePosition(x, y) {
+            if (!this.inkwaveMode || !Number.isInteger(x) || !Number.isInteger(y)) return false;
+            const dx = x - Number(this.session.pos_x);
+            const dy = y - Number(this.session.pos_y);
+            if (dx === 0 && dy === 0) {
+                this.checkInkWaveProximity();
+                return true;
+            }
+            return this.movePlayer(dx, dy);
+        },
+
         movePlayer(dx, dy) {
-            if (this.showNpcDialog || this.showGuideModal) return false;
+            if (this.showNpcDialog || this.showGuideModal || this.inkwavePaused || this.inkwaveMatchCompleted) return false;
             
             // Throttle: 100ms between moves
             const now = Date.now();
@@ -2793,6 +3435,7 @@ function rpgGame() {
 
             this.session.pos_x = newX;
             this.session.pos_y = newY;
+            if (this.inkwaveMode) this.checkInkWaveProximity();
             this.playTone('walk');
             this.collectPickupAt(newX, newY);
             // Ambil drop darah/energi bila sedang fase bos.
@@ -2808,7 +3451,7 @@ function rpgGame() {
             const npcHere = this.activeNpcs().find(n =>
                 n.pos_x === newX && n.pos_y === newY && !answeredIds.includes(n.id)
             );
-            if (npcHere) {
+            if (npcHere && !this.inkwaveMode) {
                 this.playTone('npc');
                 this.currentNpc = {
                     id: npcHere.id,
@@ -2833,7 +3476,7 @@ function rpgGame() {
                 this._moveSyncTimer = setTimeout(() => {
                     const payload = this._pendingMove;
                     if (!payload) return;
-                    fetch("{{ route('siswa.rpg.move', $rpgMap) }}", {
+                    fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.move', $rpgMap)) }}, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -2924,8 +3567,40 @@ function rpgGame() {
 
         // ===== NPC INTERACTION =====
         async submitAnswer(idx) {
-            if (this.submittingAnswer || !this.currentNpc) return;
+            if (this.submittingAnswer || !this.currentNpc || (this.inkwaveMode && this.inkwaveQuestionSecondsLeft <= 0)) return;
             this.submittingAnswer = true;
+
+            if (this.inkwaveMode) {
+                try {
+                    const response = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.inkwave.answer', $rpgMap)) }}, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify({ question_id: this.currentNpc.id, answer_id: idx })
+                    });
+                    const data = await response.json();
+                    if (!response.ok) {
+                        if (data.match?.finished) this.finishInkWaveMatch(data.summary);
+                        throw new Error(data.message || 'Jawaban tidak dapat diproses.');
+                    }
+                    this.answerResult = { correct: !!data.correct, poin: Number(data.points || 0) };
+                    if (data.event_kind === 'proximity' && Number(data.target_id) >= 0) {
+                        this.inkwaveProximityCompleted.add(Number(data.target_id));
+                    }
+                    this.inkwaveSummary = data.summary || this.inkwaveSummary;
+                    this.inkwaveCompletionReady = !!data.completed;
+                    this.stopInkWaveQuestionTimer();
+                } catch (error) {
+                    this.notifyPlayer(error.message || 'Gagal memeriksa jawaban.', 'error');
+                    this.closeDialog();
+                } finally {
+                    this.submittingAnswer = false;
+                }
+                return;
+            }
 
             // Instant client-side answer check (no delay!)
             const npcData = this.npcs.find(n => Number(n.id) === Number(this.currentNpc.id));
@@ -2967,7 +3642,7 @@ function rpgGame() {
                 this.submittingAnswer = false;
                 return;
             }
-            fetch("{{ route('siswa.rpg.answer', $rpgMap) }}", {
+            fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.answer', $rpgMap)) }}, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -3005,8 +3680,51 @@ function rpgGame() {
             this.submittingAnswer = false;
         },
 
-        closeDialog() {
+        startInkWaveMatchTimer() {
+            if (!this.inkwaveMode) return;
+            if (this.inkwaveMatchTimer) clearInterval(this.inkwaveMatchTimer);
+            const tick = () => {
+                const endsAt = Number(this.inkwaveMatch?.ends_at || 0) * 1000;
+                const secondsLeft = endsAt ? Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)) : 0;
+                this.inkwaveMatch = { ...this.inkwaveMatch, seconds_left: secondsLeft, status: secondsLeft > 0 ? 'active' : 'finished', finished: secondsLeft <= 0 };
+                if (secondsLeft <= 0) this.finishInkWaveMatch();
+            };
+            tick();
+            this.inkwaveMatchTimer = setInterval(tick, 1000);
+        },
+
+        finishInkWaveMatch(summary = null) {
+            if (!this.inkwaveMode || this.inkwaveMatchCompleted) return;
+            if (summary) this.inkwaveSummary = summary;
+            this.inkwaveMatchCompleted = true;
+            this.inkwavePaused = true;
+            this.stopInkWaveQuestionTimer();
             this.showNpcDialog = false;
+            this.currentNpc = null;
+        },
+
+        startInkWaveQuestionTimer(seconds) {
+            this.stopInkWaveQuestionTimer();
+            this.inkwaveQuestionSecondsLeft = Math.max(0, Number(seconds || 0));
+            this.inkwaveQuestionTimer = setInterval(() => {
+                this.inkwaveQuestionSecondsLeft = Math.max(0, this.inkwaveQuestionSecondsLeft - 1);
+                if (this.inkwaveQuestionSecondsLeft === 0) {
+                    this.stopInkWaveQuestionTimer();
+                }
+            }, 1000);
+        },
+
+        stopInkWaveQuestionTimer() {
+            if (this.inkwaveQuestionTimer) clearInterval(this.inkwaveQuestionTimer);
+            this.inkwaveQuestionTimer = null;
+        },
+
+        closeDialog() {
+            this.stopInkWaveQuestionTimer();
+            this.showNpcDialog = false;
+            this.inkwavePaused = this.inkwaveCompletionReady;
+            this.inkwaveMatchCompleted = this.inkwaveCompletionReady;
+            this.inkwaveCompletionReady = false;
             this.currentNpc = null;
             this.answerResult = null;
             this.focusThreeScene();
@@ -3032,7 +3750,16 @@ function rpgGame() {
         // ===== MULTIPLAYER POLLING =====
         async pollState() {
             try {
-                const res = await fetch("{{ route('siswa.rpg.state', $rpgMap) }}", {
+                if (this.inkwaveMode) {
+                    const res = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.inkwave.state', $rpgMap)) }}, { headers: { 'Accept': 'application/json' } });
+                    const data = await res.json();
+                    if (data.match) {
+                        this.inkwaveMatch = data.match;
+                        if (data.match.finished) this.finishInkWaveMatch(data.summary);
+                    }
+                    return;
+                }
+                const res = await fetch({{ \Illuminate\Support\Js::from(route('siswa.rpg.state', $rpgMap)) }}, {
                     headers: { 'Accept': 'application/json' }
                 });
                 const data = await res.json();
@@ -3046,6 +3773,16 @@ function rpgGame() {
                 // Silent fail for polling
             }
         }
+    }
+};
+
+if (typeof window !== 'undefined') {
+    if (typeof window.rpgGame === 'function') {
+        if (document.documentElement) {
+            document.documentElement.setAttribute('data-rpg-factory', 'ready');
+        }
+    } else {
+        console.warn('rpgGame is not defined on window');
     }
 }
 </script>

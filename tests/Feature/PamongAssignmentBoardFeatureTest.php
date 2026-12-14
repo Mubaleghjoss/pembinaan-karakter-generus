@@ -88,6 +88,34 @@ class PamongAssignmentBoardFeatureTest extends TestCase
         return $this->tempExportPath;
     }
 
+    public function test_batch_update_preserves_other_pamong_when_only_source_is_confirmed(): void
+    {
+        $admin = $this->user(User::ROLE_ADMIN, 'Administrator');
+        $source = $this->user(User::ROLE_TEACHER, 'Pamong A');
+        $target = $this->user(User::ROLE_TEACHER, 'Pamong B');
+        $other = $this->user(User::ROLE_TEACHER, 'Pamong C');
+        $student = $this->student('Generus Multi Pamong');
+        foreach ([$source, $other] as $pamong) {
+            PamongSiswa::query()->create(['pamong_id' => $pamong->id, 'siswa_id' => $student->id]);
+        }
+
+        $this->actingAs($admin)->putJson(route('pamong.assignments.board'), [
+            'version' => app(PamongAssignmentBoardService::class)->version(),
+            'students' => [[
+                'siswa_id' => $student->id,
+                'pamong_ids' => [$target->id],
+                'expected_pamong_ids' => [$source->id],
+            ]],
+        ])->assertConflict();
+
+        foreach ([$source, $other] as $pamong) {
+            $this->assertDatabaseHas('pamong_siswa', [
+                'pamong_id' => $pamong->id, 'siswa_id' => $student->id, 'ended_at' => null,
+            ]);
+        }
+        $this->assertDatabaseMissing('pamong_siswa', ['pamong_id' => $target->id, 'siswa_id' => $student->id]);
+    }
+
     public function test_batch_update_resolves_confirmed_conflict_and_preserves_history(): void
     {
         $admin = $this->user(User::ROLE_ADMIN, 'Administrator');

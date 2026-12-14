@@ -1417,6 +1417,36 @@ html.reveal-ready [data-reveal].is-visible {
     font-weight: 700;
 }
 
+/* Shared summary affordance for secondary mobile content. */
+.pkg-mobile-disclosure > summary {
+    align-items: center;
+    display: flex;
+    gap: 0.5rem;
+    justify-content: space-between;
+    list-style: none;
+    min-height: 2.75rem;
+}
+
+.pkg-mobile-disclosure > summary::-webkit-details-marker {
+    display: none;
+}
+
+.pkg-mobile-disclosure > summary::after {
+    border-bottom: 2px solid currentColor;
+    border-right: 2px solid currentColor;
+    content: '';
+    flex: none;
+    height: 0.45rem;
+    margin-right: 0.3rem;
+    transform: rotate(45deg) translateY(-0.15rem);
+    transition: transform 150ms ease;
+    width: 0.45rem;
+}
+
+.pkg-mobile-disclosure[open] > summary::after {
+    transform: rotate(225deg) translate(-0.15rem, -0.1rem);
+}
+
 /* Ikon lingkaran aksen brand untuk kartu (gaya app toko online) */
 .pkg-data-card-badge {
     flex: none;
@@ -2322,6 +2352,201 @@ html.dark [class~="dark:border-purple-700"] {
     min-height: clamp(300px, 44svh, 440px);
 }
 
+/* InkWave stays intentionally graphic in Low mode: turf colors and HUD do not need GPU ink textures. */
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] {
+    min-height: clamp(390px, 68svh, 700px);
+    background:
+        radial-gradient(circle at 18% 12%, rgba(34, 211, 238, 0.28), transparent 28%),
+        linear-gradient(145deg, #0b3342, #123b35 56%, #172554);
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-hud {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(5.5rem, 1fr));
+    max-width: min(35rem, calc(100% - 7.5rem));
+    gap: 0.35rem;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-adventure-stat {
+    display: none;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-territory-stat {
+    border-bottom: 3px solid #22d3ee;
+    box-shadow: inset -3px 0 #f59e0b;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-timer-stat {
+    text-align: center;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-ability-stat i {
+    color: inherit;
+    font-style: normal;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-stat {
+    min-width: 0;
+    padding: 0.42rem 0.55rem;
+    border-color: rgba(103, 232, 249, 0.26);
+    background: rgba(2, 23, 32, 0.78);
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-territory-stat,
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-stat:nth-last-child(2) {
+    border-color: rgba(34, 211, 238, 0.54);
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-stat strong {
+    color: #cffafe;
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-team-stat {
+    border-color: rgba(251, 191, 36, 0.62);
+    background: linear-gradient(90deg, rgba(8, 145, 178, 0.3), rgba(217, 119, 6, 0.3));
+}
+
+.pkg-rpg-3d-respawn-count {
+    display: block;
+    margin-top: 1rem;
+    color: #67e8f9;
+    font-size: clamp(1.15rem, 4vw, 1.75rem);
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-crosshair {
+    top: 50%;
+    color: #67e8f9;
+    filter: drop-shadow(0 0 5px rgba(34, 211, 238, 0.85));
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"].is-inkwave-targeting .pkg-rpg-3d-crosshair {
+    color: #fbbf24;
+    filter: drop-shadow(0 0 7px rgba(245, 158, 11, 0.95));
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-note {
+    background: rgba(2, 23, 32, 0.72);
+}
+
+.pkg-rpg-3d-ink-tank {
+    position: absolute;
+    z-index: 4;
+    top: 7.1rem;
+    left: 0.75rem;
+    width: min(15rem, calc(100% - 1.5rem));
+    padding: 0.55rem 0.65rem;
+    border: 1px solid rgba(103, 232, 249, 0.36);
+    border-radius: 0.8rem;
+    color: #cffafe;
+    background: rgba(2, 23, 32, 0.84);
+    box-shadow: 0 0.75rem 2rem rgba(2, 23, 32, 0.2);
+    pointer-events: none;
+}
+
+.pkg-rpg-3d-ink-tank > div:first-child {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.68rem;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.pkg-rpg-3d-ink-track {
+    height: 0.48rem;
+    margin-top: 0.35rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.28);
+}
+
+.pkg-rpg-3d-ink-track i {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #0891b2, #67e8f9);
+    transition: width 0.1s linear;
+}
+
+.pkg-rpg-3d-ink-tank small {
+    display: block;
+    margin-top: 0.3rem;
+    color: #a5f3fc;
+    font-size: 0.65rem;
+    font-weight: 800;
+}
+
+.pkg-rpg-3d-ink-tank.is-low {
+    border-color: rgba(251, 191, 36, 0.8);
+}
+
+.pkg-rpg-3d-ink-tank.is-low .pkg-rpg-3d-ink-track i {
+    background: linear-gradient(90deg, #dc2626, #fbbf24);
+}
+
+.pkg-rpg-3d-ink-tank.is-reloading .pkg-rpg-3d-ink-track i {
+    animation: pkg-ink-reload-pulse 0.8s ease-in-out infinite alternate;
+}
+
+@keyframes pkg-ink-reload-pulse {
+    to { filter: brightness(1.45); }
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"].is-inkwave-hit::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    border: clamp(6px, 1.5vw, 16px) solid rgba(251, 113, 133, 0.72);
+    box-shadow: inset 0 0 4rem rgba(190, 18, 60, 0.48);
+}
+
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"].is-inkwave-locked .pkg-rpg-3d-mobile-controls,
+.pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"].is-inkwave-locked .pkg-rpg-3d-controls {
+    pointer-events: none;
+    opacity: 0.42;
+}
+
+@media (max-width: 640px) {
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] {
+        min-height: max(390px, 72svh);
+    }
+
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-hud {
+        grid-template-columns: repeat(2, minmax(5.25rem, 1fr));
+        max-width: calc(100% - 4.5rem);
+        padding-right: 0;
+        gap: 0.2rem;
+    }
+
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-team-stat,
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-status-stat {
+        display: none;
+    }
+
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-crosshair {
+        top: 50%;
+    }
+
+    .pkg-rpg-3d-ink-tank {
+        top: 5.8rem;
+        left: 0.5rem;
+        width: min(12rem, calc(100% - 5rem));
+    }
+
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-stat span {
+        font-size: 0.55rem;
+    }
+
+    .pkg-rpg-3d-scene[data-rpg-3d-inkwave="true"] .pkg-rpg-3d-stat strong {
+        font-size: 0.82rem;
+    }
+}
+
 .pkg-rpg-3d-scene.is-hidden {
     display: none;
 }
@@ -2935,6 +3160,70 @@ html.dark [class~="dark:border-purple-700"] {
     line-height: 1.35;
 }
 
+.pkg-rpg-3d-crosshair {
+    pointer-events: none;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 2;
+    display: grid;
+    justify-items: center;
+    gap: 0.35rem;
+    transform: translate(-50%, -50%);
+    color: rgba(255, 255, 255, 0.94);
+    text-shadow: 0 2px 8px rgba(2, 6, 23, 0.82);
+}
+
+.pkg-rpg-3d-crosshair i {
+    position: relative;
+    display: block;
+    width: 1.7rem;
+    height: 1.7rem;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(2, 6, 23, 0.55), 0 0 14px rgba(103, 232, 249, 0.25);
+}
+
+.pkg-rpg-3d-crosshair i::before,
+.pkg-rpg-3d-crosshair i::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0.38rem;
+    height: 0.38rem;
+    background: currentColor;
+    content: "";
+    transform: translate(-50%, -50%);
+}
+
+.pkg-rpg-3d-crosshair i::after {
+    width: 2px;
+    height: 2.45rem;
+}
+
+.pkg-rpg-3d-crosshair b {
+    border-radius: 999px;
+    background: rgba(2, 6, 23, 0.58);
+    padding: 0.24rem 0.5rem;
+    font-size: 0.62rem;
+    font-weight: 900;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.pkg-rpg-3d-scene.is-inkwave-targeting .pkg-rpg-3d-crosshair {
+    color: #a5f3fc;
+}
+
+.pkg-rpg-3d-scene.is-inkwave-targeting .pkg-rpg-3d-crosshair i {
+    animation: pkg-rpg-inkwave-lock 0.72s ease-in-out infinite;
+}
+
+@keyframes pkg-rpg-inkwave-lock {
+    50% { transform: scale(0.84); }
+}
+
 .pkg-rpg-3d-minimap {
     position: absolute;
     right: 0.85rem;
@@ -3242,6 +3531,34 @@ html.dark [class~="dark:border-purple-700"] {
 }
 
 @media (max-height: 520px) and (orientation: landscape) {
+    /* Landscape phones are wider than the portrait breakpoint; keep touch MOBA controls mounted. */
+    .pkg-rpg-3d-mobile-controls {
+        pointer-events: none;
+        position: absolute;
+        right: calc(0.45rem + env(safe-area-inset-right));
+        bottom: calc(0.45rem + env(safe-area-inset-bottom));
+        left: calc(0.45rem + env(safe-area-inset-left));
+        z-index: 3;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+    }
+
+    .pkg-rpg-3d-mobile-pad { pointer-events: auto; }
+    .pkg-rpg-3d-mobile-pad button { pointer-events: auto; }
+    .pkg-rpg-3d-mobile-pad--turn {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(2.55rem, auto));
+        gap: 0.45rem;
+    }
+    .pkg-rpg-3d-mobile-pad--turn button:first-child {
+        grid-column: 1 / -1;
+        width: 100%;
+        border-radius: 0.8rem;
+        background: rgba(220, 38, 38, 0.82);
+        font-size: 0.7rem;
+    }
+
     .pkg-rpg-3d-scene {
         min-height: max(320px, calc(100svh - 1rem));
         border-radius: 0.9rem;
@@ -3353,8 +3670,16 @@ html.dark [class~="dark:border-purple-700"] {
     }
 
     .pkg-rpg-3d-mobile-pad--turn {
-        grid-template-columns: 2.55rem;
+        grid-template-columns: repeat(3, minmax(2.55rem, auto));
         gap: 0.45rem;
+    }
+
+    .pkg-rpg-3d-mobile-pad--turn button:first-child {
+        grid-column: 1 / -1;
+        width: 100%;
+        border-radius: 0.8rem;
+        background: rgba(220, 38, 38, 0.82);
+        font-size: 0.7rem;
     }
 
     .pkg-rpg-3d-mobile-pad--turn button {

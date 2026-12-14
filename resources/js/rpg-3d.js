@@ -17,6 +17,31 @@ const FPS_SAMPLE_MS = 900;
 const PLAYER_SNAP_DISTANCE = TILE_SIZE * 1.65;
 const SHOT_SPEED = TILE_SIZE * 14; // kecepatan peluru terbang (unit dunia / detik)
 const PLAYER_IDLE_LERP = 14;
+const INKWAVE_MAX_TERRITORY_PATCHES = 64;
+const INKWAVE_TEAM_COLORS = Object.freeze({ pkg: 0x22d3ee, rival: 0xf59e0b, neutral: 0x64748b });
+const INKWAVE_MAX_EFFECTS = 18;
+const INKWAVE_CAMERA_DISTANCE = TILE_SIZE * 2.35;
+const INKWAVE_CAMERA_HEIGHT = TILE_SIZE * 1.75;
+const INKWAVE_POSITION_SYNC_MS = 180;
+const INKWAVE_AIM_ASSIST_RADIUS = TILE_SIZE * 0.42;
+const INKWAVE_ENEMY_HIT_RADIUS = TILE_SIZE * 0.38;
+const INKWAVE_SHOT_INTERVAL_MS = 180;
+const INKWAVE_SHOT_RANGE = TILE_SIZE * 7;
+const INKWAVE_PLAYER_SHOT_CAP = 12;
+const INKWAVE_ENEMY_SHOT_CAP = 10;
+const INKWAVE_JUMP_VELOCITY = 7.4;
+const INKWAVE_GRAVITY = 19;
+const INKWAVE_JUMP_MAX_Y = TILE_SIZE * 0.78;
+const INKWAVE_JUMP_COOLDOWN_MS = 260;
+const INKWAVE_BOMB_COST = 35;
+const INKWAVE_BOMB_COOLDOWN_MS = 4200;
+const INKWAVE_BOMB_RANGE = TILE_SIZE * 4.5;
+const INKWAVE_BOMB_RADIUS = TILE_SIZE * 1.15;
+const INKWAVE_BOMB_CAP = 2;
+const INKWAVE_EVASION_DURATION_MS = 1500;
+const INKWAVE_EVASION_COOLDOWN_MS = 6500;
+const INKWAVE_EVASION_SPEED_MULTIPLIER = 1.65;
+const INKWAVE_EVASION_HIT_MULTIPLIER = 0.48;
 
 const DIRECTIONS = [
     { dx: 0, dy: 1, label: 'Utara' },
@@ -95,19 +120,25 @@ class RpgThreeScene {
         this.controlsName = root.getAttribute('data-rpg-3d-controls') || root.dataset.rpg3dControls;
         this.readOnly = (root.getAttribute('data-rpg-3d-readonly') || root.dataset.rpg3dReadonly) === 'true';
         this.canReset = (root.getAttribute('data-rpg-3d-resettable') || root.dataset.rpg3dResettable) === 'true';
+        this.viewLocked = (root.getAttribute('data-rpg-3d-view-locked') || root.dataset.rpg3dViewLocked) === 'true';
+        this.lowGraphics = (root.getAttribute('data-rpg-3d-graphics') || root.dataset.rpg3dGraphics) === 'low';
+        this.inkwaveMode = (root.getAttribute('data-rpg-3d-inkwave') || root.dataset.rpg3dInkwave) === 'true';
         this.headingIndex = 0;
         this.state = {};
         this.lastMapKey = '';
+        this.lastTerritoryKey = '';
         this.dynamicObjects = {
             npcs: new Map(),
             enemies: new Map(),
             pickups: new Map(),
             players: new Map(),
+            inkwaveAllies: new Map(),
         };
         this.cameraTarget = new THREE.Vector3();
         this.cameraLookTarget = new THREE.Vector3(0, CAMERA_HEIGHT, -TILE_SIZE);
         this.playerVisual = new THREE.Vector3(0, CAMERA_HEIGHT, 0);
         this.playerVelocity = new THREE.Vector3();
+        this.targetPlayerVelocity = new THREE.Vector3();
         this.playerInitialized = false;
         this.currentPlayerCell = null;
         this.lastDispatchedCellKey = '';
@@ -120,6 +151,7 @@ class RpgThreeScene {
         this.noticeUntil = 0;
         this.lastDialogKey = '';
         this.lastStateSyncAt = 0;
+        this.lastInkWavePositionSyncAt = 0;
         this.uiOpen = false;
         this.uiHidden = false;
         this.controlState = {
@@ -157,13 +189,36 @@ class RpgThreeScene {
         const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
         this.performance = {
             basePixelRatio: pixelRatio,
-            currentPixelRatio: Math.min(pixelRatio, 1.75),
+            currentPixelRatio: this.lowGraphics ? 1 : Math.min(pixelRatio, 1.75),
             frames: 0,
             lastSampleAt: performance.now(),
         };
         this.pools = {
             pickups: { shield: [], ammo: [] },
         };
+        this.inkWaveEffects = [];
+        this.inkWaveEffectPool = [];
+        this.inkWaveEnemyShots = [];
+        this.inkWaveEnemyShotPool = [];
+        this.inkWaveAllyShots = [];
+        this.inkWaveAllyShotPool = [];
+        // InkWave-only input/projectile state. Adventure shooting remains event driven.
+        this.inkWaveFireHeld = false;
+        this.inkWaveLastFireAt = -INKWAVE_SHOT_INTERVAL_MS;
+        this.aimOrigin = new THREE.Vector3();
+        this.aimDirection = new THREE.Vector3(0, 0, -1);
+        // InkWave Phase 3 locomotion/actions stay local and never alter Adventure grid movement.
+        this.verticalY = 0;
+        this.verticalVelocity = 0;
+        this.inkWaveGrounded = true;
+        this.inkWaveJumpBufferedUntil = 0;
+        this.inkWaveLastJumpAt = -INKWAVE_JUMP_COOLDOWN_MS;
+        this.inkWaveBombs = [];
+        this.inkWaveBombPool = [];
+        this.inkWaveLastBombAt = -INKWAVE_BOMB_COOLDOWN_MS;
+        // Phase 4 evasion is short, local, and intentionally reduces rather than prevents hits.
+        this.inkWaveEvasionUntil = 0;
+        this.inkWaveLastEvasionAt = -INKWAVE_EVASION_COOLDOWN_MS;
 
         this.mount();
         this.bindControls();
@@ -179,29 +234,32 @@ class RpgThreeScene {
             <div class="pkg-rpg-3d-canvas" data-rpg-3d-canvas></div>
             <div class="pkg-rpg-3d-ui-actions">
                 ${this.canReset ? '<button type="button" data-rpg-3d-action="reset" title="Reset poin dan jawab ulang NPC">Reset</button>' : ''}
+                <button type="button" data-rpg-3d-action="fullscreen" title="Masuk/keluar layar penuh">Layar penuh</button>
                 <button type="button" data-rpg-3d-ui-toggle aria-pressed="false" title="Tampilkan panel game">
                     <span data-rpg-3d-ui-toggle-text>Panel</span>
                 </button>
                 <button type="button" data-rpg-3d-ui-close title="Sembunyikan panel">X</button>
             </div>
             <div class="pkg-rpg-3d-hud">
-                <div class="pkg-rpg-3d-stat pkg-rpg-3d-avatar-stat">
+                <div class="pkg-rpg-3d-stat pkg-rpg-3d-avatar-stat pkg-rpg-3d-adventure-stat">
                     <span>Karakter</span>
                     <strong data-rpg-3d-player-avatar>?</strong>
                 </div>
-                <div class="pkg-rpg-3d-stat">
+                <div class="pkg-rpg-3d-stat pkg-rpg-3d-adventure-stat">
                     <span>NPC</span>
                     <strong data-rpg-3d-npc>0/0</strong>
                 </div>
-                <div class="pkg-rpg-3d-stat">
+                <div class="pkg-rpg-3d-stat pkg-rpg-3d-adventure-stat">
                     <span>Peluru</span>
                     <strong data-rpg-3d-ammo>0</strong>
                 </div>
-                <div class="pkg-rpg-3d-stat">
+                <div class="pkg-rpg-3d-stat pkg-rpg-3d-adventure-stat">
                     <span>Tameng</span>
                     <strong data-rpg-3d-shield>OFF</strong>
                 </div>
+                ${this.inkwaveMode ? '<div class="pkg-rpg-3d-stat pkg-rpg-3d-team-stat"><span>Roster</span><strong data-rpg-3d-teams>PKG 4 vs 4 Rival</strong></div><div class="pkg-rpg-3d-stat pkg-rpg-3d-territory-stat"><span>Wilayah PKG / Rival</span><strong data-rpg-3d-territory>0% / 0%</strong></div><div class="pkg-rpg-3d-stat pkg-rpg-3d-timer-stat"><span>Waktu</span><strong data-rpg-3d-match-timer>--:--</strong></div><div class="pkg-rpg-3d-stat pkg-rpg-3d-combat-stat"><span>HP / Tameng</span><strong data-rpg-3d-combat>100 / 0</strong></div><div class="pkg-rpg-3d-stat pkg-rpg-3d-status-stat"><span>Target</span><strong data-rpg-3d-encounter>Siap</strong></div><div class="pkg-rpg-3d-stat pkg-rpg-3d-ability-stat"><span>Bom / Evasi</span><strong><i data-rpg-3d-bomb-status>Siap</i> / <i data-rpg-3d-evasion-status>Siap</i></strong></div>' : ''}
             </div>
+            ${this.inkwaveMode ? '<div class="pkg-rpg-3d-ink-tank" data-rpg-3d-ink-tank><div><span>Tangki tinta</span><strong data-rpg-3d-ink-value>100 / 100</strong></div><div class="pkg-rpg-3d-ink-track"><i data-rpg-3d-ink-fill></i></div><small data-rpg-3d-ink-status>Siap menembak</small></div>' : ''}
             <div class="pkg-rpg-3d-compass">
                 <div class="pkg-rpg-3d-compass-ring">
                     <span>U</span>
@@ -209,6 +267,7 @@ class RpgThreeScene {
                 </div>
                 <div class="pkg-rpg-3d-target" data-rpg-3d-target>Target: cari NPC</div>
             </div>
+            ${this.inkwaveMode ? '<div class="pkg-rpg-3d-crosshair" data-rpg-3d-crosshair aria-hidden="true"><i></i><b data-rpg-3d-aim-label>Bidik arena</b></div>' : ''}
             <div class="pkg-rpg-3d-energy" data-rpg-3d-energy-wrap style="display:none;">
                 <span class="pkg-rpg-3d-energy-label">⚡ Energi <em data-rpg-3d-energy-text>0/100</em></span>
                 <div class="pkg-rpg-3d-energy-bar"><div class="pkg-rpg-3d-energy-fill" data-rpg-3d-energy-fill></div></div>
@@ -249,8 +308,9 @@ class RpgThreeScene {
                 <button type="button" data-rpg-3d-action="turn-left" title="Putar kamera kiri">Putar -</button>
                 <button type="button" data-rpg-3d-action="turn-right" title="Putar kamera kanan">Putar +</button>
                 <button type="button" data-rpg-3d-action="shoot" title="Tembak">Tembak</button>
+                ${this.inkwaveMode ? '<button type="button" data-rpg-3d-action="jump" title="Lompat (Space)">Lompat</button><button type="button" data-rpg-3d-action="bomb" title="Bom tinta (F)">Bom</button><button type="button" data-rpg-3d-action="evasion" title="Transformasi evasi (Shift)">Evasi</button>' : ''}
                 <button type="button" data-rpg-3d-action="fullscreen" title="Layar penuh">Layar</button>
-                <button type="button" data-rpg-3d-action="view2d" title="Kembali ke tampilan 2D">2D</button>
+                ${this.viewLocked ? '' : '<button type="button" data-rpg-3d-action="view2d" title="Kembali ke tampilan 2D">2D</button>'}
             </div>
             ${!this.readOnly ? `
             <div class="pkg-rpg-3d-mobile-controls" aria-label="Kontrol 3D mobile">
@@ -265,13 +325,15 @@ class RpgThreeScene {
                     <button type="button" data-rpg-3d-action="back" aria-label="Mundur"><span aria-hidden="true">&darr;</span></button>
                     <span></span>
                 </div>
-                <div class="pkg-rpg-3d-mobile-pad pkg-rpg-3d-mobile-pad--turn" aria-label="Putar kamera">
+                <div class="pkg-rpg-3d-mobile-pad pkg-rpg-3d-mobile-pad--turn" aria-label="Aksi dan putar kamera">
+                    <button type="button" data-rpg-3d-action="shoot" aria-label="Tembak"><span aria-hidden="true">Tembak</span></button>
+                    ${this.inkwaveMode ? '<button type="button" data-rpg-3d-action="jump" aria-label="Lompat"><span aria-hidden="true">Lompat</span></button><button type="button" data-rpg-3d-action="bomb" aria-label="Lempar bom tinta"><span aria-hidden="true">Bom</span></button><button type="button" data-rpg-3d-action="evasion" aria-label="Transformasi evasi"><span aria-hidden="true">Evasi</span></button>' : ''}
                     <button type="button" data-rpg-3d-action="turn-left" aria-label="Putar kamera kiri"><span aria-hidden="true">&#8630;</span></button>
                     <button type="button" data-rpg-3d-action="turn-right" aria-label="Putar kamera kanan"><span aria-hidden="true">&#8631;</span></button>
                 </div>
             </div>
             ` : ''}
-            <div class="pkg-rpg-3d-note">W/S maju, A/D geser, Q/E putar, Space tembak. Skill: Z Lari, X Ulti, C Rage.</div>
+            <div class="pkg-rpg-3d-note">${this.inkwaveMode ? 'W/S/A/D gerak, Q/E putar, Enter tembak, Space lompat, F bom, Shift evasi.' : 'W/S maju, A/D geser, Q/E putar, Space tembak. Skill: Z Lari, X Ulti, C Rage.'}</div>
         `;
 
         this.canvasHost = this.root.querySelector('[data-rpg-3d-canvas]');
@@ -279,6 +341,17 @@ class RpgThreeScene {
         this.hudNpc = this.root.querySelector('[data-rpg-3d-npc]');
         this.hudAmmo = this.root.querySelector('[data-rpg-3d-ammo]');
         this.hudShield = this.root.querySelector('[data-rpg-3d-shield]');
+        this.hudTeams = this.root.querySelector('[data-rpg-3d-teams]');
+        this.hudCombat = this.root.querySelector('[data-rpg-3d-combat]');
+        this.hudTerritory = this.root.querySelector('[data-rpg-3d-territory]');
+        this.hudMatchTimer = this.root.querySelector('[data-rpg-3d-match-timer]');
+        this.hudEncounter = this.root.querySelector('[data-rpg-3d-encounter]');
+        this.hudBombStatus = this.root.querySelector('[data-rpg-3d-bomb-status]');
+        this.hudEvasionStatus = this.root.querySelector('[data-rpg-3d-evasion-status]');
+        this.hudInkTank = this.root.querySelector('[data-rpg-3d-ink-tank]');
+        this.hudInkValue = this.root.querySelector('[data-rpg-3d-ink-value]');
+        this.hudInkFill = this.root.querySelector('[data-rpg-3d-ink-fill]');
+        this.hudInkStatus = this.root.querySelector('[data-rpg-3d-ink-status]');
         this.hudEnergyWrap = this.root.querySelector('[data-rpg-3d-energy-wrap]');
         this.hudEnergyFill = this.root.querySelector('[data-rpg-3d-energy-fill]');
         this.hudEnergyText = this.root.querySelector('[data-rpg-3d-energy-text]');
@@ -295,13 +368,14 @@ class RpgThreeScene {
         };
         this.headingLabel = this.root.querySelector('[data-rpg-3d-heading]');
         this.targetLabel = this.root.querySelector('[data-rpg-3d-target]');
+        this.aimLabel = this.root.querySelector('[data-rpg-3d-aim-label]');
         this.minimap = this.root.querySelector('[data-rpg-3d-minimap]');
         this.dialogHost = this.root.querySelector('[data-rpg-3d-dialog]');
         this.uiToggle = this.root.querySelector('[data-rpg-3d-ui-toggle]');
         this.uiToggleText = this.root.querySelector('[data-rpg-3d-ui-toggle-text]');
         this.uiClose = this.root.querySelector('[data-rpg-3d-ui-close]');
 
-        this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+        this.renderer = new THREE.WebGLRenderer({ antialias: !this.lowGraphics, alpha: false, powerPreference: 'high-performance' });
         this.renderer.setPixelRatio(this.performance.currentPixelRatio);
         this.renderer.setClearColor(0xe7f8ed, 1);
         this.renderer.domElement.className = 'pkg-rpg-3d-renderer';
@@ -330,7 +404,8 @@ class RpgThreeScene {
         this.scene.add(this.camera);
 
         this.staticGroup = new THREE.Group();
-        this.scene.add(this.staticGroup);
+        this.territoryGroup = new THREE.Group();
+        this.scene.add(this.staticGroup, this.territoryGroup);
 
         this.npcGroup = new THREE.Group();
         this.enemyGroup = new THREE.Group();
@@ -338,9 +413,15 @@ class RpgThreeScene {
         this.pickupGroup = new THREE.Group();
         this.playerGroup = new THREE.Group();
         this.scene.add(this.npcGroup, this.enemyGroup, this.bossGroup, this.pickupGroup, this.playerGroup);
+        this.inkWaveEffectGroup = new THREE.Group();
+        this.scene.add(this.inkWaveEffectGroup);
 
         this.shieldAura = this.makeShieldAura();
         this.scene.add(this.shieldAura);
+        if (this.inkwaveMode) {
+            this.aimIndicator = this.makeAimIndicator();
+            this.scene.add(this.aimIndicator);
+        }
         this.prewarmRuntimeAssets();
 
         if (typeof ResizeObserver !== 'undefined') {
@@ -348,6 +429,7 @@ class RpgThreeScene {
             this.resizeObserver.observe(this.root);
         }
         window.addEventListener('resize', () => this.resize());
+        document.addEventListener('fullscreenchange', () => this.resetInkWaveVerticalState());
         this.updateUiState();
         this.resize();
     }
@@ -419,15 +501,19 @@ class RpgThreeScene {
             const completionCloseButton = event.target.closest('[data-rpg-3d-close-completion]');
             const mapListButton = event.target.closest('[data-rpg-3d-map-list]');
             const resetButton = event.target.closest('[data-rpg-3d-reset]');
+            const retryInkWaveButton = event.target.closest('[data-rpg-3d-inkwave-retry]');
 
-            if (!answerButton && !closeButton && !completionCloseButton && !mapListButton && !resetButton) {
+            if (!answerButton && !closeButton && !completionCloseButton && !mapListButton && !resetButton && !retryInkWaveButton) {
                 return;
             }
 
             event.preventDefault();
             event.stopPropagation();
 
-            if (answerButton) {
+            if (retryInkWaveButton) {
+                this.invokeControl('retryInkWave');
+                this.root.focus({ preventScroll: true });
+            } else if (answerButton) {
                 this.invokeControl('answer', { index: Number(answerButton.getAttribute('data-rpg-3d-answer')) });
             } else if (closeButton) {
                 this.invokeControl('closeNpc');
@@ -491,10 +577,28 @@ class RpgThreeScene {
                 event.preventDefault();
                 event.stopPropagation();
                 this.controlState.turnRight = true;
-            } else if (event.code === 'Space' || key === 'enter') {
+            } else if (event.code === 'Space') {
                 event.preventDefault();
                 event.stopPropagation();
-                this.performAction('shoot');
+                if (this.inkwaveMode && !event.repeat) this.performAction('jump');
+                else if (!this.inkwaveMode && !event.repeat) this.performAction('shoot');
+            } else if (key === 'enter') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (this.inkwaveMode) {
+                    this.inkWaveFireHeld = true;
+                    this.tryInkWaveHeldFire(performance.now());
+                } else if (!event.repeat) this.performAction('shoot');
+            } else if (key === 'f' && this.inkwaveMode) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) this.performAction('bomb');
+            } else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+                if (this.inkwaveMode) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!event.repeat) this.performAction('evasion');
+                }
             } else if (key === 'z') {
                 event.preventDefault();
                 event.stopPropagation();
@@ -528,6 +632,8 @@ class RpgThreeScene {
             } else if (key === 'd') {
                 event.stopPropagation();
                 this.controlState.strafeRight = false;
+            } else if (key === 'enter') {
+                this.inkWaveFireHeld = false;
             } else if (['q', 'arrowleft'].includes(key)) {
                 event.stopPropagation();
                 this.controlState.turnLeft = false;
@@ -544,7 +650,7 @@ class RpgThreeScene {
     }
 
     performAction(action) {
-        if (this.isDialogOpen() && !['view2d', 'fullscreen', 'reset'].includes(action)) {
+        if ((this.isDialogOpen() || this.state.inkwaveCombat?.locked) && !['view2d', 'fullscreen', 'reset'].includes(action)) {
             return;
         }
 
@@ -552,6 +658,7 @@ class RpgThreeScene {
             if (!this.canReset) {
                 return;
             }
+            this.resetInkWaveEvasionState(true);
             this.invokeControl('reset');
             return;
         }
@@ -571,6 +678,9 @@ class RpgThreeScene {
         }
 
         if (action === 'view2d') {
+            if (this.viewLocked) {
+                return;
+            }
             if (!this.invokeControl('view2d')) {
                 this.root.dispatchEvent(new CustomEvent('rpg3d:view2d', { bubbles: true }));
             }
@@ -578,7 +688,23 @@ class RpgThreeScene {
         }
 
         if (action === 'fullscreen') {
+            this.resetInkWaveVerticalState();
             this.enterImmersiveMode();
+            return;
+        }
+
+        if (action === 'jump' && this.inkwaveMode) {
+            this.queueInkWaveJump();
+            return;
+        }
+
+        if (action === 'bomb' && this.inkwaveMode) {
+            this.tryInkWaveBomb(performance.now());
+            return;
+        }
+
+        if (action === 'evasion' && this.inkwaveMode) {
+            this.tryInkWaveEvasion(performance.now());
             return;
         }
 
@@ -595,9 +721,12 @@ class RpgThreeScene {
             return;
         }
 
-        const direction = this.cardinalFromYaw();
         if (action === 'shoot') {
-            // Saat lawan bos peluru tak terbatas; selain itu perlu amunisi.
+            if (this.inkwaveMode) {
+                this.tryInkWaveHeldFire(performance.now());
+                return;
+            }
+            const direction = this.cardinalFromYaw();
             const canFire = !!this.state.boss || Number(this.state.ammo || 0) > 0;
             this.dispatchShoot(direction.dx, direction.dy);
             if (canFire) {
@@ -675,7 +804,10 @@ class RpgThreeScene {
     }
 
     startButtonAction(action) {
-        if (action === 'forward') {
+        if (action === 'shoot' && this.inkwaveMode) {
+            this.inkWaveFireHeld = true;
+            this.tryInkWaveHeldFire(performance.now());
+        } else if (action === 'forward') {
             this.controlState.forward = true;
         } else if (action === 'back') {
             this.controlState.back = true;
@@ -693,7 +825,9 @@ class RpgThreeScene {
     }
 
     stopButtonAction(action) {
-        if (action === 'forward') {
+        if (action === 'shoot' && this.inkwaveMode) {
+            this.inkWaveFireHeld = false;
+        } else if (action === 'forward') {
             this.controlState.forward = false;
         } else if (action === 'back') {
             this.controlState.back = false;
@@ -725,6 +859,15 @@ class RpgThreeScene {
                 bubbles: true,
                 detail: { dx, dy },
             }));
+        }
+        this.lastStateSyncAt = 0;
+    }
+
+    dispatchInkWaveShoot(target) {
+        const detail = target ? { targetId: Number(target.enemy.encounter_id), projectileHit: true } : { targetId: null };
+        if (!this.invokeControl('shootInkWave', detail)) {
+            const direction = target?.direction || this.cardinalFromYaw();
+            this.dispatchShoot(direction.dx, direction.dy);
         }
         this.lastStateSyncAt = 0;
     }
@@ -763,6 +906,21 @@ class RpgThreeScene {
                 return true;
             }
 
+            if (method === 'shootInkWave' && typeof data.shootInkWaveTarget === 'function') {
+                data.shootInkWaveTarget(detail.targetId, detail);
+                return true;
+            }
+
+            if (method === 'retryInkWave' && typeof data.retryInkWaveCombat === 'function') {
+                data.retryInkWaveCombat();
+                return true;
+            }
+
+            if (method === 'syncInkWavePosition' && typeof data.syncInkWavePosition === 'function') {
+                data.syncInkWavePosition(Number(detail.x), Number(detail.y));
+                return true;
+            }
+
             if (method === 'view2d' && typeof data.setViewMode === 'function') {
                 data.setViewMode('2d');
                 return true;
@@ -795,19 +953,18 @@ class RpgThreeScene {
     }
 
     enterImmersiveMode() {
-        if (this.readOnly) {
-            return;
+        if (!document.fullscreenElement && this.root.requestFullscreen) {
+            this.root.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+                if (screen.orientation && typeof screen.orientation.lock === 'function') {
+                    screen.orientation.lock('landscape').catch(() => null);
+                }
+                this.showNotice('Layar penuh aktif. Tekan tombol lagi untuk keluar.');
+            }).catch(() => this.showNotice('Layar penuh tidak diizinkan browser.'));
+        } else if (document.fullscreenElement) {
+            document.exitFullscreen?.().then(() => this.showNotice('Layar penuh dinonaktifkan.'));
+        } else {
+            this.showNotice('Browser ini tidak mendukung layar penuh.');
         }
-
-        const request = !document.fullscreenElement && this.root.requestFullscreen
-            ? this.root.requestFullscreen({ navigationUI: 'hide' }).catch(() => null)
-            : Promise.resolve();
-
-        request.then(() => {
-            if (screen.orientation && typeof screen.orientation.lock === 'function') {
-                screen.orientation.lock('landscape').catch(() => null);
-            }
-        });
 
         this.root.focus({ preventScroll: true });
     }
@@ -1068,6 +1225,7 @@ class RpgThreeScene {
             this.buildStaticScene(gridSize, theme);
         }
 
+        this.syncTerritory(gridSize);
         this.updateHud();
         this.updateDialog();
         this.updateCameraTarget();
@@ -1080,6 +1238,46 @@ class RpgThreeScene {
         }
     }
 
+    syncTerritory(gridSize) {
+        if (!this.inkwaveMode || !this.territoryGroup) return;
+
+        const territory = this.state.territory || {};
+        const serverCells = territory.cells || {};
+        const cells = [];
+        // Sample a fixed-size visual field. Spawn rows supply readable team ownership until the server paints them.
+        for (let y = 0; y < gridSize && cells.length < INKWAVE_MAX_TERRITORY_PATCHES; y += 1) {
+            for (let x = 0; x < gridSize && cells.length < INKWAVE_MAX_TERRITORY_PATCHES; x += 1) {
+                const id = `${x}:${y}`;
+                const team = serverCells[id] === 'pkg' || serverCells[id] === 'rival'
+                    ? serverCells[id]
+                    : (y < 2 ? 'pkg' : (y >= gridSize - 2 ? 'rival' : 'neutral'));
+                cells.push({ id, x, y, team });
+            }
+        }
+        const key = `${territory.version || 0}:${cells.map(cell => `${cell.id}:${cell.team}`).join(',')}`;
+        if (key === this.lastTerritoryKey) return;
+        this.lastTerritoryKey = key;
+        this.clearGroup(this.territoryGroup);
+
+        // Three bounded instanced pools provide two-team and neutral coverage without ink textures.
+        const geometry = new THREE.PlaneGeometry(TILE_SIZE * 0.88, TILE_SIZE * 0.88);
+        const center = (gridSize - 1) / 2;
+        Object.entries(INKWAVE_TEAM_COLORS).forEach(([team, color]) => {
+            const teamCells = cells.filter(cell => cell.team === team);
+            if (!teamCells.length) return;
+            const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: team === 'neutral' ? 0.14 : 0.5, depthWrite: false });
+            const decals = new THREE.InstancedMesh(geometry, material, teamCells.length);
+            const matrix = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+            teamCells.forEach((cell, index) => {
+                matrix.setPosition((cell.x - center) * TILE_SIZE, 0.025, (center - cell.y) * TILE_SIZE);
+                decals.setMatrixAt(index, matrix);
+            });
+            decals.instanceMatrix.needsUpdate = true;
+            decals.userData.inkwaveTeam = team;
+            this.territoryGroup.add(decals);
+        });
+    }
+
     buildStaticScene(gridSize, themeName) {
         this.clearGroup(this.staticGroup);
 
@@ -1087,8 +1285,10 @@ class RpgThreeScene {
         this.applyThemeEnvironment(colors, gridSize);
 
         const center = (gridSize - 1) / 2;
-        const floorMaterialA = new THREE.MeshLambertMaterial({ color: colors.floor, emissive: colors.floor, emissiveIntensity: 0.08 });
-        const floorMaterialB = new THREE.MeshLambertMaterial({ color: colors.floorAlt, emissive: colors.floorAlt, emissiveIntensity: 0.08 });
+        const floorGlow = this.inkwaveMode ? 0.1 : 0.08;
+        const arenaFloor = this.inkwaveMode ? mixHexColor(colors.floor, 0x243341, 0.62) : colors.floor;
+        const floorMaterialA = new THREE.MeshLambertMaterial({ color: arenaFloor, emissive: arenaFloor, emissiveIntensity: floorGlow, flatShading: true });
+        const floorMaterialB = new THREE.MeshLambertMaterial({ color: this.inkwaveMode ? arenaFloor : colors.floorAlt, emissive: this.inkwaveMode ? arenaFloor : colors.floorAlt, emissiveIntensity: floorGlow, flatShading: true });
         const floorGeometry = new THREE.BoxGeometry(TILE_SIZE, 0.08, TILE_SIZE);
 
         for (let y = 0; y < gridSize; y += 1) {
@@ -1127,10 +1327,113 @@ class RpgThreeScene {
             addWall(gridSize, i, 0.75);
         }
 
-        const grid = new THREE.GridHelper(gridSize * TILE_SIZE, gridSize, colors.grid || 0xffffff, darkenHexColor(colors.grid || 0xffffff, 0.5));
-        grid.position.y = 0.03;
-        this.staticGroup.add(grid);
+        if (this.inkwaveMode) {
+            this.addInkWaveArenaAccents(gridSize, colors);
+        } else {
+            const grid = new THREE.GridHelper(gridSize * TILE_SIZE, gridSize, colors.grid || 0xffffff, darkenHexColor(colors.grid || 0xffffff, 0.5));
+            grid.position.y = 0.03;
+            this.staticGroup.add(grid);
+        }
         this.updateMinimap();
+    }
+
+    addInkWaveArenaAccents(gridSize, colors) {
+        const arenaSize = gridSize * TILE_SIZE;
+        const accent = colors.grid || 0xffffff;
+        const railMaterial = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.24, depthWrite: false });
+        const laneMaterial = new THREE.MeshBasicMaterial({ color: mixHexColor(accent, colors.floor, 0.2), transparent: true, opacity: 0.18, depthWrite: false });
+        const railGeometry = new THREE.BoxGeometry(arenaSize, 0.035, 0.1);
+        const sideRailGeometry = new THREE.BoxGeometry(0.1, 0.035, arenaSize);
+        const laneGeometry = new THREE.BoxGeometry(arenaSize, 0.025, 0.16);
+        const sideLaneGeometry = new THREE.BoxGeometry(0.16, 0.025, arenaSize);
+        const edge = ((gridSize - 1) * TILE_SIZE) / 2;
+        const center = (gridSize - 1) / 2;
+
+        [[0, edge], [0, -edge]].forEach(([x, z]) => {
+            const rail = new THREE.Mesh(railGeometry, railMaterial);
+            rail.position.set(x, 0.055, z);
+            this.staticGroup.add(rail);
+        });
+        [[edge, 0], [-edge, 0]].forEach(([x, z]) => {
+            const rail = new THREE.Mesh(sideRailGeometry, railMaterial);
+            rail.position.set(x, 0.055, z);
+            this.staticGroup.add(rail);
+        });
+
+        const crossX = new THREE.Mesh(laneGeometry, laneMaterial);
+        const crossZ = new THREE.Mesh(sideLaneGeometry, laneMaterial);
+        crossX.position.set(0, 0.052, 0);
+        crossZ.position.set(0, 0.053, 0);
+        this.staticGroup.add(crossX, crossZ);
+
+        const beaconGeometry = new THREE.CylinderGeometry(0.12, 0.2, 0.45, 8);
+        const beaconMaterial = new THREE.MeshBasicMaterial({ color: accent });
+        [[-edge, -edge], [-edge, edge], [edge, -edge], [edge, edge]].forEach(([x, z]) => {
+            const beacon = new THREE.Mesh(beaconGeometry, beaconMaterial);
+            beacon.position.set(x, 0.28, z);
+            this.staticGroup.add(beacon);
+        });
+
+        // Static set dressing is deliberately small and flat-shaded for the Low profile.
+        const turfGeometry = new THREE.PlaneGeometry(TILE_SIZE * 1.7, TILE_SIZE * 0.72);
+        const turfMaterial = new THREE.MeshBasicMaterial({ color: 0x0ea5a8, transparent: true, opacity: 0.16, depthWrite: false });
+        const turf = new THREE.InstancedMesh(turfGeometry, turfMaterial, Math.min(gridSize, 12));
+        const matrix = new THREE.Matrix4();
+        for (let index = 0; index < Math.min(gridSize, 12); index += 1) {
+            matrix.makeRotationX(-Math.PI / 2);
+            matrix.setPosition((index - center) * TILE_SIZE, 0.045, ((index % 2 ? -1 : 1) * TILE_SIZE * 1.15));
+            turf.setMatrixAt(index, matrix);
+        }
+        turf.instanceMatrix.needsUpdate = true;
+        this.staticGroup.add(turf);
+
+        const coverMaterial = new THREE.MeshLambertMaterial({ color: mixHexColor(colors.wall, 0x0f172a, 0.38), emissive: accent, emissiveIntensity: 0.035 });
+        const coverGeometry = new THREE.BoxGeometry(TILE_SIZE * 0.7, TILE_SIZE * 0.42, TILE_SIZE * 0.46);
+        const rampGeometry = new THREE.ConeGeometry(TILE_SIZE * 0.5, TILE_SIZE * 0.42, 4);
+        const reserved = new Set((this.state.obstacles || []).map((item) => `${Number(item.x)}:${Number(item.y)}`));
+        const props = [[1, 1, 'ramp'], [gridSize - 2, gridSize - 2, 'ramp'], [1, gridSize - 2, 'cover'], [gridSize - 2, 1, 'cover']];
+        props.forEach(([x, y, kind]) => {
+            if (x < 0 || y < 0 || x >= gridSize || y >= gridSize || reserved.has(`${x}:${y}`)) return;
+            const prop = new THREE.Mesh(kind === 'ramp' ? rampGeometry : coverGeometry, coverMaterial);
+            const pos = this.tileToWorld(x, y);
+            prop.position.set(pos.x, kind === 'ramp' ? TILE_SIZE * 0.2 : TILE_SIZE * 0.21, pos.z);
+            prop.rotation.y = kind === 'ramp' ? Math.PI / 4 : ((x + y) % 2) * (Math.PI / 2);
+            this.staticGroup.add(prop);
+        });
+
+        const teamMaterials = {
+            pkg: new THREE.MeshBasicMaterial({ color: INKWAVE_TEAM_COLORS.pkg, transparent: true, opacity: 0.72 }),
+            rival: new THREE.MeshBasicMaterial({ color: INKWAVE_TEAM_COLORS.rival, transparent: true, opacity: 0.72 }),
+        };
+        const padGeometry = new THREE.CylinderGeometry(TILE_SIZE * 1.35, TILE_SIZE * 1.35, 0.09, 20);
+        const ringGeometry = new THREE.TorusGeometry(TILE_SIZE * 1.45, 0.09, 5, 24);
+        const gatePostGeometry = new THREE.BoxGeometry(0.18, TILE_SIZE * 1.15, 0.18);
+        const gateBarGeometry = new THREE.BoxGeometry(TILE_SIZE * 2.2, 0.18, 0.18);
+        const arrowGeometry = new THREE.ConeGeometry(TILE_SIZE * 0.28, TILE_SIZE * 0.75, 3);
+        [['pkg', 1, 0], ['rival', gridSize - 2, Math.PI]].forEach(([team, y, rotation]) => {
+            const pos = this.tileToWorld(center, y);
+            const pad = new THREE.Mesh(padGeometry, teamMaterials[team]);
+            pad.position.set(pos.x, 0.035, pos.z);
+            const ring = new THREE.Mesh(ringGeometry, teamMaterials[team]);
+            ring.rotation.x = Math.PI / 2;
+            ring.position.set(pos.x, 0.1, pos.z);
+            const arrow = new THREE.Mesh(arrowGeometry, teamMaterials[team]);
+            arrow.rotation.set(Math.PI / 2, rotation, 0);
+            arrow.position.set(pos.x, 0.13, pos.z + (team === 'pkg' ? -TILE_SIZE * 0.25 : TILE_SIZE * 0.25));
+            this.staticGroup.add(pad, ring, arrow);
+            [-TILE_SIZE, TILE_SIZE].forEach(offset => {
+                const post = new THREE.Mesh(gatePostGeometry, teamMaterials[team]);
+                post.position.set(pos.x + offset, TILE_SIZE * 0.58, pos.z);
+                this.staticGroup.add(post);
+            });
+            const bar = new THREE.Mesh(gateBarGeometry, teamMaterials[team]);
+            bar.position.set(pos.x, TILE_SIZE * 1.1, pos.z);
+            this.staticGroup.add(bar);
+        });
+
+        const frontLine = new THREE.Mesh(new THREE.BoxGeometry(arenaSize, 0.028, 0.22), new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.58 }));
+        frontLine.position.set(0, 0.065, 0);
+        this.staticGroup.add(frontLine);
     }
 
     applyThemeEnvironment(colors, gridSize) {
@@ -1185,6 +1488,7 @@ class RpgThreeScene {
         const npcs = (this.state.npcs || []).filter((npc) => npc.is_active !== false);
         const enemies = this.state.enemies || [];
         const onlinePlayers = this.state.onlinePlayers || this.state.online_players || [];
+        const inkWaveAllies = this.inkwaveMode ? (this.state.inkwaveTeams?.pkg || []).filter(member => !member.isPlayer) : [];
         const pickups = [
             ...(this.state.pickups?.shield || []).map((pickup) => ({ ...pickup, type: 'shield' })),
             ...(this.state.pickups?.ammo || []).map((pickup) => ({ ...pickup, type: 'ammo' })),
@@ -1207,8 +1511,32 @@ class RpgThreeScene {
         });
 
         this.syncCollection(this.dynamicObjects.enemies, this.enemyGroup, enemies, (enemy, index) => `enemy-${enemy.id || index}-${enemy.avatar || 'enemy'}`, (enemy) => this.makeEnemyMarker(enemy), (object, enemy) => {
-            const pos = this.tileToWorld(Number(enemy.x), Number(enemy.y));
-            this.setDynamicTarget(object, pos, 620);
+            const pos = this.inkWaveActorWorldPosition(enemy);
+            this.setDynamicTarget(object, pos, this.inkwaveMode ? 280 : 620);
+            object.visible = true;
+        });
+
+        const localPlayer = this.state.session || { pos_x: 0, pos_y: 0 };
+        if (this.inkwaveMode) {
+            const key = `inkwave-local-${this.state.character?.avatar_display || this.state.character?.avatar || 'player'}`;
+            let marker = this.dynamicObjects.localInkWavePlayer;
+            if (!marker || marker.userData.markerKey !== key) {
+                if (marker) this.playerGroup.remove(marker);
+                marker = this.makeInkWavePlayerMarker();
+                marker.userData.markerKey = key;
+                this.dynamicObjects.localInkWavePlayer = marker;
+                this.playerGroup.add(marker);
+            }
+            const pos = this.playerInitialized
+                ? this.playerVisual
+                : this.tileToWorld(Number(localPlayer.pos_x || 0), Number(localPlayer.pos_y || 0));
+            marker.position.set(pos.x, 0, pos.z);
+            marker.visible = true;
+        }
+
+        this.syncCollection(this.dynamicObjects.inkwaveAllies, this.playerGroup, inkWaveAllies, (member) => `inkwave-ally-${member.slot}`, (member) => this.makeInkWaveAllyMarker(member), (object, member) => {
+            const pos = this.inkWaveActorWorldPosition(member);
+            this.setDynamicTarget(object, pos, 280);
             object.visible = true;
         });
 
@@ -1227,11 +1555,22 @@ class RpgThreeScene {
         const player = this.state.session || { pos_x: 0, pos_y: 0 };
         const playerPos = this.tileToWorld(Number(player.pos_x || 0), Number(player.pos_y || 0));
         this.shieldAura.position.set(playerPos.x, CAMERA_HEIGHT * 0.55, playerPos.z);
-        this.shieldAura.visible = !!this.state.shieldActive;
+        this.shieldAura.visible = !!this.state.shieldActive || !!this.state.inkwaveCombat?.spawnProtected;
+        if (this.shieldAura.material) {
+            this.shieldAura.material.color.setHex(this.state.inkwaveCombat?.spawnProtected ? 0x67e8f9 : 0x60a5fa);
+            this.shieldAura.material.opacity = this.state.inkwaveCombat?.spawnProtected ? 0.72 : 0.45;
+        }
         this.updateBoss();
         this.updateBossExtras();
         this.updateDirectionHud();
         this.updateMinimap();
+    }
+
+    inkWaveActorWorldPosition(actor) {
+        if (this.inkwaveMode && Number.isFinite(Number(actor?.worldX)) && Number.isFinite(Number(actor?.worldZ))) {
+            return this.tileToWorld(Number(actor.worldX), Number(actor.worldZ));
+        }
+        return this.tileToWorld(Number(actor?.x || 0), Number(actor?.y || 0));
     }
 
     updateBossExtras() {
@@ -1497,6 +1836,63 @@ class RpgThreeScene {
         const bossActive = !!this.state.boss;
         this.hudAmmo.textContent = bossActive ? '∞' : String(Number(this.state.ammo || 0));
         this.hudShield.textContent = this.state.shieldActive ? `${Number(this.state.shieldSecondsLeft || 0)}d` : 'OFF';
+        if (this.hudTeams) {
+            const pkg = Number(this.state.inkwaveTeams?.pkg?.length || 0);
+            const rival = Number(this.state.inkwaveTeams?.rival?.length || 0);
+            this.hudTeams.textContent = `PKG ${pkg} vs ${rival} Rival`;
+        }
+        if (this.hudCombat) {
+            const combat = this.state.inkwaveCombat || {};
+            this.hudCombat.textContent = `${Number(combat.health || 0)} / ${Number(combat.shield || 0)}`;
+            this.root.classList.toggle('is-inkwave-hit', !!combat.hit);
+            this.root.classList.toggle('is-inkwave-locked', !!combat.locked);
+        }
+        if (this.hudTerritory) {
+            const territory = this.state.territory || {};
+            const total = Math.max(1, Number(territory.total_cells || 0) || (Number(this.state.map?.grid_size || 10) ** 2));
+            const pkgPercent = Number(territory.coverage_percent || 0);
+            const rivalCells = Number(territory.rival_cells || 0);
+            const rivalPercent = Math.round((rivalCells / total) * 100);
+            this.hudTerritory.textContent = `${pkgPercent}% / ${rivalPercent}%`;
+        }
+        if (this.hudMatchTimer) {
+            const match = this.state.inkwaveMatch || {};
+            const left = Math.max(0, Number(match.seconds_left || 0));
+            this.hudMatchTimer.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+        }
+        if (this.hudEncounter) {
+            this.hudEncounter.textContent = this.state.inkwaveMatch?.finished ? 'Selesai' : (this.state.inkwaveCombat?.respawnOpen ? 'Respawn' : (this.state.npcDialogOpen ? 'Pertanyaan' : 'Siap'));
+        }
+        if (this.hudBombStatus) {
+            const cooldown = Math.max(0, INKWAVE_BOMB_COOLDOWN_MS - (performance.now() - this.inkWaveLastBombAt));
+            const enoughInk = Number(this.state.inkwaveInk?.current || 0) >= INKWAVE_BOMB_COST;
+            this.hudBombStatus.textContent = cooldown > 0 ? `${(cooldown / 1000).toFixed(1)}d` : (enoughInk ? 'Siap' : `${INKWAVE_BOMB_COST} tinta`);
+        }
+        if (this.hudEvasionStatus) {
+            const now = performance.now();
+            const active = this.isInkWaveEvading(now);
+            const cooldown = Math.max(0, INKWAVE_EVASION_COOLDOWN_MS - (now - this.inkWaveLastEvasionAt));
+            this.hudEvasionStatus.textContent = active ? `${((this.inkWaveEvasionUntil - now) / 1000).toFixed(1)}d` : (cooldown > 0 ? `${(cooldown / 1000).toFixed(1)}d` : 'Siap');
+        }
+        if (this.hudInkTank) {
+            const ink = this.state.inkwaveInk || {};
+            const current = Math.max(0, Number(ink.current || 0));
+            const max = Math.max(1, Number(ink.max || 100));
+            const percent = Math.round(Math.min(1, current / max) * 100);
+            const statuses = {
+                reloading: 'Isi ulang di wilayah PKG',
+                delay: 'Menstabilkan tangki...',
+                moving: 'Perlambat gerak untuk isi ulang',
+                neutral: current < Number(ink.shotCost || 1) ? 'Kosong - cari wilayah PKG' : 'Netral - tidak mengisi ulang',
+                paused: 'Isi ulang dijeda',
+                full: 'Tangki penuh',
+            };
+            this.hudInkValue.textContent = `${Math.floor(current)} / ${Math.floor(max)}`;
+            this.hudInkFill.style.width = `${percent}%`;
+            this.hudInkStatus.textContent = statuses[ink.reloadState] || 'Siap menembak';
+            this.hudInkTank.classList.toggle('is-low', !!ink.low);
+            this.hudInkTank.classList.toggle('is-reloading', ink.reloadState === 'reloading' || ink.reloadState === 'delay');
+        }
         this.updatePlayerEquipment();
     }
 
@@ -1508,8 +1904,8 @@ class RpgThreeScene {
         const weapon = this.playerViewModel.userData.weapon;
         const shield = this.playerViewModel.userData.shield;
         if (weapon) {
-            // Saat lawan bos, senjata selalu tampil (peluru tak terbatas).
-            weapon.visible = !!this.state.boss || Number(this.state.ammo || 0) > 0;
+            // InkWave keeps the weapon visible while empty so refill feedback stays clear.
+            weapon.visible = this.inkwaveMode || !!this.state.boss || Number(this.state.ammo || 0) > 0;
         }
         if (shield) {
             shield.visible = !!this.state.shieldActive;
@@ -1517,7 +1913,7 @@ class RpgThreeScene {
     }
 
     isDialogOpen() {
-        return !!((this.state.npcDialogOpen && this.state.currentNpc) || this.state.completionOpen);
+        return !!((this.state.npcDialogOpen && this.state.currentNpc) || this.state.completionOpen || this.state.inkwaveSummaryOpen || this.state.inkwaveCombat?.respawnOpen);
     }
 
     updateDialog() {
@@ -1527,9 +1923,11 @@ class RpgThreeScene {
 
         const npc = this.state.currentNpc;
         const completionOpen = !!this.state.completionOpen;
+        const inkwaveSummaryOpen = !!this.state.inkwaveSummaryOpen;
         const open = !!(this.state.npcDialogOpen && npc);
+        const respawnOpen = !!this.state.inkwaveCombat?.respawnOpen;
 
-        if (!open && !completionOpen) {
+        if (!open && !completionOpen && !inkwaveSummaryOpen && !respawnOpen) {
             this.dialogHost.hidden = true;
             this.dialogHost.innerHTML = '';
             this.lastDialogKey = '';
@@ -1542,6 +1940,56 @@ class RpgThreeScene {
         this.controlState.strafeRight = false;
         this.controlState.turnLeft = false;
         this.controlState.turnRight = false;
+
+        if (respawnOpen) {
+            this.lastDialogKey = 'inkwave-respawn';
+            this.dialogHost.innerHTML = `
+                <div class="pkg-rpg-3d-dialog-backdrop">
+                    <section class="pkg-rpg-3d-dialog-card pkg-rpg-3d-completion-card" aria-label="Respawn InkWave">
+                        <div class="pkg-rpg-3d-completion-body">
+                            <h2>Kamu tumbang</h2>
+                            <p>Combat dijeda. Pertanyaan, poin, dan wilayah tetap tersimpan.</p>
+                            <strong class="pkg-rpg-3d-respawn-count">Respawn di base PKG dalam ${Math.max(0, Number(this.state.inkwaveCombat?.respawnSeconds || 0))}</strong>
+                        </div>
+                    </section>
+                </div>`;
+            this.dialogHost.hidden = false;
+            return;
+        }
+
+        if (inkwaveSummaryOpen) {
+            const summary = this.state.inkwaveSummary || {};
+            const key = JSON.stringify({ inkwaveSummary: true, summary });
+            if (key === this.lastDialogKey) {
+                this.dialogHost.hidden = false;
+                return;
+            }
+
+            this.lastDialogKey = key;
+            this.dialogHost.innerHTML = `
+                <div class="pkg-rpg-3d-dialog-backdrop">
+                    <section class="pkg-rpg-3d-dialog-card pkg-rpg-3d-completion-card" aria-label="Ringkasan InkWave">
+                        <div class="pkg-rpg-3d-completion-body">
+                            <h2>InkWave selesai</h2>
+                            <p>${escapeHtml(this.state.mapName || this.state.map?.nama || 'Arena')}</p>
+                            <div class="pkg-rpg-3d-score-box">
+                                <span>Wilayah PKG</span>
+                                <strong>${Number(summary.territory?.coverage_percent || 0)}%</strong>
+                                <small>${Number(summary.territory?.pkg_cells || 0)} PKG, ${Number(summary.territory?.neutral_cells || 0)} netral</small>
+                            </div>
+                            <p>Status pertandingan: ${escapeHtml(this.state.inkwaveMatch?.status || 'finished')}.</p>
+                            <p>${Number(summary.questions_answered || 0)} pertanyaan dijawab, ${Number(summary.correct || 0)} benar.</p>
+                            <p>Poin karakter diterima: ${Number(summary.points || 0)}. Poin tidak menentukan hasil wilayah.</p>
+                            <div class="pkg-rpg-3d-completion-actions">
+                                <button type="button" class="is-secondary" data-rpg-3d-map-list="${escapeHtml(this.state.mapListUrl || '')}">Peta lain</button>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            `;
+            this.dialogHost.hidden = false;
+            return;
+        }
 
         if (completionOpen) {
             const answered = Number(this.state.answeredCount ?? (this.state.session?.answered_npcs || []).length);
@@ -1593,8 +2041,10 @@ class RpgThreeScene {
         const answerResult = this.state.answerResult || null;
         const key = JSON.stringify({
             id: npc.id,
+            challenge: npc.challenge_label || '',
             result: answerResult ? { correct: !!answerResult.correct, poin: Number(answerResult.poin || 0) } : null,
             submitting: !!this.state.submittingAnswer,
+            secondsLeft: Number(this.state.inkwaveQuestionSecondsLeft || 0),
             choices,
         });
 
@@ -1606,7 +2056,7 @@ class RpgThreeScene {
         this.lastDialogKey = key;
         const avatar = escapeHtml(npc.avatar_display || npc.avatar || 'NPC');
         const choiceHtml = choices.map((choice, index) => `
-            <button type="button" class="pkg-rpg-3d-choice" data-rpg-3d-answer="${index}" ${this.state.submittingAnswer ? 'disabled' : ''}>
+            <button type="button" class="pkg-rpg-3d-choice" data-rpg-3d-answer="${index}" ${(this.state.submittingAnswer || (this.inkwaveMode && Number(this.state.inkwaveQuestionSecondsLeft || 0) <= 0)) ? 'disabled' : ''}>
                 <span>${String.fromCharCode(65 + index)}</span>
                 ${escapeHtml(choice)}
             </button>
@@ -1626,8 +2076,9 @@ class RpgThreeScene {
                     <header>
                         <span>${avatar}</span>
                         <div>
+                            ${npc.challenge_label ? `<small>${escapeHtml(npc.challenge_label)}</small>` : ''}
                             <strong>${escapeHtml(npc.nama || 'NPC')}</strong>
-                            <small>${Number(npc.poin || 0)} poin</small>
+                            <small>${Number(npc.poin || 0)} poin${npc.time_limit_seconds ? ` | ${Number(this.state.inkwaveQuestionSecondsLeft || 0)} detik` : ''}</small>
                         </div>
                     </header>
                     <div class="pkg-rpg-3d-dialog-body">
@@ -1660,6 +2111,262 @@ class RpgThreeScene {
             } else {
                 this.targetLabel.textContent = `Target: NPC ${target.distance} langkah ke ${target.label}`;
             }
+        }
+    }
+
+    tryInkWaveEvasion(now) {
+        if (!this.inkwaveMode || this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) return;
+        if (now - this.inkWaveLastEvasionAt < INKWAVE_EVASION_COOLDOWN_MS) return;
+        this.inkWaveLastEvasionAt = now;
+        this.inkWaveEvasionUntil = now + INKWAVE_EVASION_DURATION_MS;
+        this.root.classList.add('is-inkwave-evading');
+        this.showNotice('Transformasi evasi aktif - damage tetap dapat masuk.');
+    }
+
+    isInkWaveEvading(now = performance.now()) {
+        return this.inkwaveMode && now < this.inkWaveEvasionUntil;
+    }
+
+    inkWaveEvasionHitMultiplier() {
+        return this.isInkWaveEvading() ? INKWAVE_EVASION_HIT_MULTIPLIER : 1;
+    }
+
+    resetInkWaveEvasionState(resetCooldown = false) {
+        if (!this.inkwaveMode) return;
+        this.inkWaveEvasionUntil = 0;
+        if (resetCooldown) this.inkWaveLastEvasionAt = -INKWAVE_EVASION_COOLDOWN_MS;
+        this.root.classList.remove('is-inkwave-evading');
+    }
+
+    updateInkWaveEvasion(now) {
+        if (!this.inkwaveMode) return;
+        if (this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) {
+            this.resetInkWaveEvasionState();
+            return;
+        }
+        if (!this.isInkWaveEvading(now)) this.root.classList.remove('is-inkwave-evading');
+    }
+
+    queueInkWaveJump() {
+        if (!this.inkwaveMode || this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) return;
+        this.inkWaveJumpBufferedUntil = performance.now() + 140;
+    }
+
+    updateInkWaveVertical(delta, now) {
+        if (!this.inkwaveMode) return;
+        if (this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) {
+            this.resetInkWaveVerticalState();
+            return;
+        }
+        if (this.inkWaveGrounded && now <= this.inkWaveJumpBufferedUntil && now - this.inkWaveLastJumpAt >= INKWAVE_JUMP_COOLDOWN_MS) {
+            this.verticalVelocity = INKWAVE_JUMP_VELOCITY;
+            this.inkWaveGrounded = false;
+            this.inkWaveLastJumpAt = now;
+            this.inkWaveJumpBufferedUntil = 0;
+        }
+        if (this.inkWaveGrounded) return;
+        this.verticalVelocity -= INKWAVE_GRAVITY * delta;
+        this.verticalY = clamp(this.verticalY + (this.verticalVelocity * delta), 0, INKWAVE_JUMP_MAX_Y);
+        if (this.verticalY >= INKWAVE_JUMP_MAX_Y && this.verticalVelocity > 0) this.verticalVelocity = 0;
+        if (this.verticalY <= 0 && this.verticalVelocity <= 0) this.resetInkWaveVerticalState();
+    }
+
+    resetInkWaveVerticalState() {
+        if (!this.inkwaveMode) return;
+        this.verticalY = 0;
+        this.verticalVelocity = 0;
+        this.inkWaveGrounded = true;
+        this.inkWaveJumpBufferedUntil = 0;
+    }
+
+    isInkWaveAirborne() {
+        return this.inkwaveMode && this.verticalY > 0.12;
+    }
+
+    tryInkWaveBomb(now) {
+        if (!this.inkwaveMode || this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) return;
+        if (now - this.inkWaveLastBombAt < INKWAVE_BOMB_COOLDOWN_MS || this.inkWaveBombs.length >= INKWAVE_BOMB_CAP) return;
+        if (Number(this.state.inkwaveInk?.current || 0) < INKWAVE_BOMB_COST) {
+            this.showNotice(`Bom membutuhkan ${INKWAVE_BOMB_COST} tinta.`);
+            return;
+        }
+        this.updateInkWaveAimRay();
+        this.inkWaveLastBombAt = now;
+        this.invokeControl('shootInkWave', { targetId: null, bombProjectileOnly: true, bombCost: INKWAVE_BOMB_COST });
+        const mesh = this.inkWaveBombPool.pop() || new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, this.lowGraphics ? 7 : 10, 6),
+            new THREE.MeshBasicMaterial({ color: 0x06b6d4 }),
+        );
+        const distance = INKWAVE_BOMB_RANGE;
+        mesh.visible = true;
+        mesh.position.set(this.playerVisual.x, CAMERA_HEIGHT + this.verticalY, this.playerVisual.z);
+        this.inkWaveEffectGroup.add(mesh);
+        this.inkWaveBombs.push({
+            mesh,
+            startX: this.playerVisual.x,
+            startZ: this.playerVisual.z,
+            vx: this.aimDirection.x * distance,
+            vz: this.aimDirection.z * distance,
+            elapsed: 0,
+            duration: 0.72,
+        });
+        this.playSound('shot');
+    }
+
+    updateInkWaveBombs(delta) {
+        if (!this.inkwaveMode || !this.inkWaveBombs.length) return;
+        if (this.isDialogOpen() || this.state.inkwaveCombat?.locked || this.state.inkwaveMatch?.finished) {
+            this.inkWaveBombs.forEach((bomb) => {
+                bomb.mesh.visible = false;
+                this.inkWaveBombPool.push(bomb.mesh);
+            });
+            this.inkWaveBombs.length = 0;
+            return;
+        }
+        let write = 0;
+        for (const bomb of this.inkWaveBombs) {
+            bomb.elapsed = Math.min(bomb.duration, bomb.elapsed + delta);
+            const progress = bomb.elapsed / bomb.duration;
+            const nextX = bomb.startX + (bomb.vx * progress);
+            const nextZ = bomb.startZ + (bomb.vz * progress);
+            const blocked = this.isObstacleWorldPoint(nextX, nextZ);
+            bomb.mesh.position.set(nextX, CAMERA_HEIGHT * 0.55 + (Math.sin(progress * Math.PI) * TILE_SIZE * 0.9), nextZ);
+            bomb.mesh.rotation.x += delta * 9;
+            if (!blocked && progress < 1) {
+                this.inkWaveBombs[write++] = bomb;
+                continue;
+            }
+            const blastX = blocked ? bomb.mesh.position.x - (bomb.vx * 0.025) : nextX;
+            const blastZ = blocked ? bomb.mesh.position.z - (bomb.vz * 0.025) : nextZ;
+            bomb.mesh.visible = false;
+            this.inkWaveBombPool.push(bomb.mesh);
+            this.spawnInkWaveBombPulse(blastX, blastZ);
+            // Serialize to one authoritative encounter even if several rivals are in the blast.
+            const target = (this.state.enemies || [])
+                .map((enemy) => ({ enemy, pos: this.inkWaveActorWorldPosition(enemy) }))
+                .filter(({ pos }) => Math.hypot(pos.x - blastX, pos.z - blastZ) <= INKWAVE_BOMB_RADIUS)
+                .filter(({ pos }) => this.hasInkWaveLineOfSightFrom(blastX, blastZ, pos.x, pos.z))
+                .sort((a, b) => Math.hypot(a.pos.x - blastX, a.pos.z - blastZ) - Math.hypot(b.pos.x - blastX, b.pos.z - blastZ))[0];
+            if (target) this.dispatchInkWaveShoot({ enemy: target.enemy });
+        }
+        this.inkWaveBombs.length = write;
+    }
+
+    spawnInkWaveBombPulse(x, z) {
+        this.spawnImpactVisual(x, z);
+        for (let ring = 0; ring < (this.lowGraphics ? 2 : 3); ring += 1) this.spawnInkWavePaintPulse(x, z);
+    }
+
+    hasInkWaveLineOfSightFrom(fromX, fromZ, targetX, targetZ) {
+        const distance = Math.hypot(targetX - fromX, targetZ - fromZ);
+        const steps = Math.max(1, Math.ceil(distance / (TILE_SIZE * 0.3)));
+        for (let step = 1; step < steps; step += 1) {
+            const ratio = step / steps;
+            if (this.isObstacleWorldPoint(fromX + ((targetX - fromX) * ratio), fromZ + ((targetZ - fromZ) * ratio))) return false;
+        }
+        return true;
+    }
+
+    updateInkWaveAimRay() {
+        if (!this.inkwaveMode || !this.camera) return;
+        this.camera.getWorldPosition(this.aimOrigin);
+        this.camera.getWorldDirection(this.aimDirection);
+        // Combat is planar; the center reticle and projectile consume this same ray.
+        this.aimDirection.y = 0;
+        if (this.aimDirection.lengthSq() < 0.001) this.aimDirection.set(0, 0, -1);
+        this.aimDirection.normalize();
+    }
+
+    inkwaveAimDirection() {
+        this.updateInkWaveAimRay();
+        return { dx: this.aimDirection.x, dy: -this.aimDirection.z };
+    }
+
+    findInkWaveAimTarget() {
+        if (!this.inkwaveMode || !this.playerInitialized) return null;
+        this.updateInkWaveAimRay();
+        let best = null;
+        (this.state.enemies || []).forEach((enemy) => {
+            const enemyWorld = this.inkWaveActorWorldPosition(enemy);
+            const relX = enemyWorld.x - this.aimOrigin.x;
+            const relZ = enemyWorld.z - this.aimOrigin.z;
+            const along = (relX * this.aimDirection.x) + (relZ * this.aimDirection.z);
+            if (along <= 0 || along > INKWAVE_SHOT_RANGE) return;
+            const offRay = Math.hypot(relX - (this.aimDirection.x * along), relZ - (this.aimDirection.z * along));
+            if (offRay > INKWAVE_AIM_ASSIST_RADIUS || !this.hasInkWaveLineOfSight(enemyWorld.x, enemyWorld.z, along)) return;
+            if (!best || offRay < best.offRay || (offRay === best.offRay && along < best.along)) {
+                best = { enemy, distance: Math.max(1, Math.round(along / TILE_SIZE)), offRay, along };
+            }
+        });
+        return best;
+    }
+
+    tryInkWaveHeldFire(now) {
+        if (!this.inkwaveMode || !this.inkWaveFireHeld && now - this.inkWaveLastFireAt < INKWAVE_SHOT_INTERVAL_MS) return;
+        if (this.isDialogOpen() || this.state.inkwaveCombat?.locked || now - this.inkWaveLastFireAt < INKWAVE_SHOT_INTERVAL_MS) return;
+        if (Number(this.state.inkwaveInk?.current || 0) < Number(this.state.inkwaveInk?.shotCost || 1)) {
+            this.playSound('miss');
+            this.inkWaveFireHeld = false;
+            return;
+        }
+        this.updateInkWaveAimRay();
+        this.inkWaveLastFireAt = now;
+        // Consume ink at spawn; target/encounter data is sent only after projectile collision.
+        this.invokeControl('shootInkWave', { targetId: null, projectileOnly: true });
+        this.spawnInkWaveProjectile();
+        this.playSound('shot');
+        this.kickWeapon();
+    }
+
+    spawnInkWaveProjectile() {
+        const direction = this.aimDirection;
+        const rightX = -direction.z;
+        const originX = this.playerVisual.x + direction.x * 0.72 + rightX * 0.34;
+        const originZ = this.playerVisual.z + direction.z * 0.72 + direction.x * 0.34;
+        this.spawnShotVisual(direction.x, direction.z, {
+            collision: true,
+            originX,
+            originZ,
+            targetId: this.findInkWaveAimTarget()?.enemy?.encounter_id ?? null,
+        });
+    }
+
+    hasInkWaveLineOfSight(targetX, targetZ, distance) {
+        const steps = Math.max(1, Math.ceil(distance / (TILE_SIZE * 0.35)));
+        const stepX = (targetX - this.playerVisual.x) / steps;
+        const stepZ = (targetZ - this.playerVisual.z) / steps;
+        for (let step = 1; step < steps; step += 1) {
+            if (this.isObstacleWorldPoint(this.playerVisual.x + (stepX * step), this.playerVisual.z + (stepZ * step))) return false;
+        }
+        return true;
+    }
+
+    hasClearShot(x, y, direction, distance) {
+        for (let step = 1; step < distance; step += 1) {
+            if (this.isObstacleCell(x + (direction.dx * step), y + (direction.dy * step))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    updateInkWaveAimFeedback() {
+        if (!this.inkwaveMode) {
+            return;
+        }
+
+        this.updateInkWaveAimRay();
+        const target = this.findInkWaveAimTarget();
+        if (this.aimIndicator) {
+            this.aimIndicator.visible = !!target;
+            if (target) {
+                const pos = this.inkWaveActorWorldPosition(target.enemy);
+                this.aimIndicator.position.set(pos.x, 0.08, pos.z);
+            }
+        }
+        this.root.classList.toggle('is-inkwave-targeting', !!target);
+        if (this.aimLabel) {
+            this.aimLabel.textContent = target ? `Kunci ${target.distance} petak` : 'Bidik arena';
         }
     }
 
@@ -1796,24 +2503,50 @@ class RpgThreeScene {
             ? Math.sin(this.playerMotion.stride * 3.8) * 0.035
             : Math.sin(this.clock.elapsedTime * 1.8) * 0.008;
 
-        this.camera.position.set(this.playerVisual.x, CAMERA_HEIGHT + bob, this.playerVisual.z);
-
         const direction = this.directionVectorFromYaw();
         const lookAt = this.cameraLookTarget;
-        lookAt.set(
-            this.camera.position.x + direction.dx * TILE_SIZE,
-            CAMERA_HEIGHT * 0.92,
-            this.camera.position.z + direction.dz * TILE_SIZE,
-        );
+        if (this.inkwaveMode) {
+            // Elevated chase framing keeps turf, cover, and locked targets readable on Low DPR.
+            const followDistance = this.safeInkWaveCameraDistance(direction);
+            this.camera.position.set(
+                this.playerVisual.x - (direction.dx * followDistance),
+                INKWAVE_CAMERA_HEIGHT + this.verticalY + bob,
+                this.playerVisual.z - (direction.dz * followDistance),
+            );
+            lookAt.set(
+                this.playerVisual.x + (direction.dx * TILE_SIZE * 1.4),
+                (CAMERA_HEIGHT * 0.62) + this.verticalY,
+                this.playerVisual.z + (direction.dz * TILE_SIZE * 1.4),
+            );
+            this.playerViewModel.visible = false;
+        } else {
+            this.camera.position.set(this.playerVisual.x, CAMERA_HEIGHT + bob, this.playerVisual.z);
+            lookAt.set(
+                this.camera.position.x + direction.dx * TILE_SIZE,
+                CAMERA_HEIGHT * 0.92,
+                this.camera.position.z + direction.dz * TILE_SIZE,
+            );
+            this.playerViewModel.visible = true;
+        }
         this.camera.lookAt(lookAt);
 
         if (this.shieldAura) {
-            this.shieldAura.position.set(this.playerVisual.x, CAMERA_HEIGHT * 0.55, this.playerVisual.z);
+            this.shieldAura.position.set(this.playerVisual.x, (CAMERA_HEIGHT * 0.55) + (this.inkwaveMode ? this.verticalY : 0), this.playerVisual.z);
         }
     }
 
+    safeInkWaveCameraDistance(direction) {
+        const stepSize = TILE_SIZE * 0.25;
+        for (let distance = stepSize; distance <= INKWAVE_CAMERA_DISTANCE; distance += stepSize) {
+            const x = this.playerVisual.x - (direction.dx * distance);
+            const z = this.playerVisual.z - (direction.dz * distance);
+            if (this.isObstacleWorldPoint(x, z)) return Math.max(TILE_SIZE * 0.35, distance - stepSize);
+        }
+        return INKWAVE_CAMERA_DISTANCE;
+    }
+
     updateContinuousControls(delta) {
-        if (this.readOnly || this.isDialogOpen()) {
+        if (this.readOnly || this.isDialogOpen() || this.state.inkwaveCombat?.locked) {
             this.playerVelocity.multiplyScalar(0);
             return;
         }
@@ -1833,15 +2566,16 @@ class RpgThreeScene {
         const strafe = hasTouchMove
             ? (Math.abs(touchMove.axisX) > TOUCH_MOVE_DEADZONE ? touchMove.axisX : 0)
             : (this.controlState.strafeRight ? 1 : 0) - (this.controlState.strafeLeft ? 1 : 0);
-        const targetVelocity = new THREE.Vector3();
+        const targetVelocity = this.targetPlayerVelocity.set(0, 0, 0);
 
         if (forward !== 0 || strafe !== 0) {
             const sin = Math.sin(this.yaw);
             const cos = Math.cos(this.yaw);
-            targetVelocity.x = ((sin * forward) + (cos * strafe)) * MOVE_SPEED;
-            targetVelocity.z = ((-cos * forward) + (sin * strafe)) * MOVE_SPEED;
-            if (targetVelocity.length() > MOVE_SPEED) {
-                targetVelocity.setLength(MOVE_SPEED);
+            const speed = MOVE_SPEED * (this.isInkWaveEvading() ? INKWAVE_EVASION_SPEED_MULTIPLIER : 1);
+            targetVelocity.x = ((sin * forward) + (cos * strafe)) * speed;
+            targetVelocity.z = ((-cos * forward) + (sin * strafe)) * speed;
+            if (targetVelocity.length() > speed) {
+                targetVelocity.setLength(speed);
             }
         }
 
@@ -1890,10 +2624,6 @@ class RpgThreeScene {
 
         const nextKey = this.cellKey(cell);
         const currentKey = this.currentPlayerCell ? this.cellKey(this.currentPlayerCell) : '';
-        if (nextKey === currentKey) {
-            return;
-        }
-
         const stateCell = {
             x: Number(this.state.session?.pos_x ?? this.currentPlayerCell?.x ?? 0),
             y: Number(this.state.session?.pos_y ?? this.currentPlayerCell?.y ?? 0),
@@ -1901,10 +2631,21 @@ class RpgThreeScene {
         const dx = cell.x - stateCell.x;
         const dy = cell.y - stateCell.y;
 
-        this.currentPlayerCell = cell;
-        this.lastDispatchedCellKey = nextKey;
-        if (dx !== 0 || dy !== 0) {
+        if (nextKey !== currentKey) {
+            this.currentPlayerCell = cell;
+            this.lastDispatchedCellKey = nextKey;
+        }
+        if (dx === 0 && dy === 0) return;
+        if (!this.inkwaveMode) {
             this.dispatchMove(dx, dy);
+            return;
+        }
+
+        const now = performance.now();
+        if (now - this.lastInkWavePositionSyncAt >= INKWAVE_POSITION_SYNC_MS) {
+            this.lastInkWavePositionSyncAt = now;
+            this.invokeControl('syncInkWavePosition', { x: cell.x, y: cell.y });
+            this.lastStateSyncAt = 0;
         }
     }
 
@@ -1939,17 +2680,30 @@ class RpgThreeScene {
     }
 
     isBlockedWorld(x, z) {
-        const samples = [
-            [x - PLAYER_RADIUS, z - PLAYER_RADIUS],
-            [x + PLAYER_RADIUS, z - PLAYER_RADIUS],
-            [x - PLAYER_RADIUS, z + PLAYER_RADIUS],
-            [x + PLAYER_RADIUS, z + PLAYER_RADIUS],
-        ];
+        if (!this.inkwaveMode) {
+            const samples = [[x - PLAYER_RADIUS, z - PLAYER_RADIUS], [x + PLAYER_RADIUS, z - PLAYER_RADIUS], [x - PLAYER_RADIUS, z + PLAYER_RADIUS], [x + PLAYER_RADIUS, z + PLAYER_RADIUS]];
+            return samples.some(([sampleX, sampleZ]) => {
+                const cell = this.worldToCell(sampleX, sampleZ);
+                return !cell || this.isObstacleCell(cell.x, cell.y);
+            });
+        }
 
-        return samples.some(([sampleX, sampleZ]) => {
-            const cell = this.worldToCell(sampleX, sampleZ);
-            return !cell || this.isObstacleCell(cell.x, cell.y);
-        });
+        const halfArena = (this.gridSize() * TILE_SIZE) / 2;
+        if (x - PLAYER_RADIUS < -halfArena || x + PLAYER_RADIUS > halfArena || z - PLAYER_RADIUS < -halfArena || z + PLAYER_RADIUS > halfArena) return true;
+        for (const obstacle of (this.state.obstacles || [])) {
+            const center = this.tileToWorld(Number(obstacle.x), Number(obstacle.y));
+            const nearestX = clamp(x, center.x - (TILE_SIZE / 2), center.x + (TILE_SIZE / 2));
+            const nearestZ = clamp(z, center.z - (TILE_SIZE / 2), center.z + (TILE_SIZE / 2));
+            const offsetX = x - nearestX;
+            const offsetZ = z - nearestZ;
+            if ((offsetX * offsetX) + (offsetZ * offsetZ) < PLAYER_RADIUS * PLAYER_RADIUS) return true;
+        }
+        return false;
+    }
+
+    isObstacleWorldPoint(x, z) {
+        const cell = this.worldToCell(x, z);
+        return !cell || this.isObstacleCell(cell.x, cell.y);
     }
 
     isObstacleCell(x, y) {
@@ -2025,14 +2779,34 @@ class RpgThreeScene {
             this.bossHpBar.position.z = this.bossObject.position.z;
         }
         this.playerGroup.children.forEach((object, index) => {
+            if (this.inkwaveMode && object === this.dynamicObjects.localInkWavePlayer) {
+                object.position.x = this.playerVisual.x;
+                object.position.y = this.verticalY;
+                object.position.z = this.playerVisual.z;
+                object.rotation.y = this.yaw;
+            }
             const moving = this.advanceDynamicObject(object, moveLerp);
             this.animateHumanoidObject(object, delta, elapsed, moving, index + 20);
+            if (this.inkwaveMode && object === this.dynamicObjects.localInkWavePlayer) {
+                const evading = this.isInkWaveEvading();
+                object.position.y = this.verticalY + (evading ? Math.sin(elapsed * 12) * 0.05 : 0);
+                object.scale.set(evading ? 0.7 : 1, evading ? 0.42 : 1, evading ? 1.22 : 1);
+                if (object.userData.evasionAura) {
+                    object.userData.evasionAura.visible = evading;
+                    object.userData.evasionAura.rotation.z += delta * 5.5;
+                }
+            }
         });
         this.pickupGroup.children.forEach((object) => {
             object.rotation.y += delta * 2.2;
             object.position.y = 0.12 + Math.sin(elapsed * 3.4) * 0.06;
         });
         this.shieldAura.rotation.y += delta;
+        if (this.aimIndicator?.visible) {
+            this.aimIndicator.rotation.y += delta * 2.8;
+            const pulse = 1 + (Math.sin(elapsed * 7) * 0.08);
+            this.aimIndicator.scale.setScalar(pulse);
+        }
         if (this.playerViewModel) {
             const moving = this.playerMotion.moving || this.controlState.forward || this.controlState.back || this.controlState.strafeLeft || this.controlState.strafeRight;
             this.playerViewModel.position.y = moving ? Math.sin(elapsed * 8) * 0.025 : Math.sin(elapsed * 1.8) * 0.01;
@@ -2067,9 +2841,16 @@ class RpgThreeScene {
 
         if (this.root.offsetWidth > 0 && this.root.offsetHeight > 0) {
             this.updateContinuousControls(delta);
+            this.updateInkWaveVertical(delta, now);
+            this.updateInkWaveEvasion(now);
             this.updateCamera(delta);
             this.animateMarkers(delta);
+            this.updateInkWaveAimFeedback();
+            if (this.inkWaveFireHeld) this.tryInkWaveHeldFire(now);
             this.updatePlayerShots(delta);
+            this.updateInkWaveBombs(delta);
+            this.updateInkWaveEnemyShots(delta);
+            this.updateInkWaveAllyShots(delta);
             this.renderer.render(this.scene, this.camera);
             this.updateAdaptiveQuality();
         }
@@ -2181,19 +2962,85 @@ class RpgThreeScene {
             primary: 0x2563eb,
             secondary: 0x93c5fd,
             labelColor: 0x1d4ed8,
+            role: 'npc',
             opacity: 0.98,
         });
     }
 
     makeEnemyMarker(enemy = {}) {
-        return this.makeHumanoidMarker({
+        const rival = this.inkwaveMode && enemy.team === 'rival';
+        const group = this.makeHumanoidMarker({
             avatar: enemy.avatar || '!',
-            label: 'Musuh',
-            primary: 0xdc2626,
-            secondary: 0xf97316,
-            labelColor: 0x991b1b,
+            label: rival ? `Rival ${enemy.bot_slot || ''}`.trim() : 'Musuh',
+            primary: rival ? 0xd97706 : 0xdc2626,
+            secondary: rival ? 0xfbbf24 : 0xf97316,
+            labelColor: rival ? 0x92400e : 0x991b1b,
+            role: 'enemy',
             opacity: 0.98,
         });
+        if (rival) {
+            const ring = new THREE.Mesh(
+                new THREE.RingGeometry(0.62, 0.82, 12),
+                new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }),
+            );
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.y = 0.06;
+            group.add(ring);
+        }
+        return group;
+    }
+
+    makeInkWaveAllyMarker(member = {}) {
+        const group = this.makeHumanoidMarker({
+            avatar: 'PKG',
+            label: `PKG ${member.slot || ''}`.trim(),
+            primary: 0x0891b2,
+            secondary: 0x67e8f9,
+            labelColor: 0x0e7490,
+            role: 'player',
+            opacity: 0.9,
+        });
+        const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.54, 0.76, 12),
+            new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.06;
+        group.add(ring);
+        return group;
+    }
+
+    makeInkWavePlayerMarker() {
+        const color = parseHexColor(this.state.character?.warna, 0x06b6d4);
+        const group = this.makeHumanoidMarker({
+            avatar: this.state.character?.avatar_display || this.state.character?.avatar || 'PKG',
+            label: 'PKG',
+            primary: color,
+            secondary: mixHexColor(color, 0xffffff, 0.5),
+            labelColor: color,
+            role: 'player',
+            opacity: 1,
+        });
+        const paintRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.62, 0.82, 12),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        paintRing.rotation.x = -Math.PI / 2;
+        paintRing.position.y = 0.06;
+        const weapon = this.makeWeaponModel();
+        weapon.position.set(0.34, 1.18, -0.42);
+        weapon.rotation.set(-0.12, 0, 0);
+        const evasionAura = new THREE.Mesh(
+            new THREE.RingGeometry(0.82, 1.12, 12),
+            new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        evasionAura.rotation.x = -Math.PI / 2;
+        evasionAura.position.y = 0.08;
+        evasionAura.visible = false;
+        group.add(paintRing, weapon, evasionAura);
+        group.userData.weapon = weapon;
+        group.userData.evasionAura = evasionAura;
+        return group;
     }
 
     makeOtherPlayerMarker(player = {}) {
@@ -2204,6 +3051,7 @@ class RpgThreeScene {
             primary: color,
             secondary: mixHexColor(color, 0xffffff, 0.46),
             labelColor: color,
+            role: 'player',
             opacity: 0.42,
         });
     }
@@ -2421,6 +3269,24 @@ class RpgThreeScene {
         return group;
     }
 
+    makeAimIndicator() {
+        const group = new THREE.Group();
+        const ringMaterial = new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.68, 16), ringMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.32, 12), ringMaterial.clone());
+        innerRing.rotation.x = -Math.PI / 2;
+        innerRing.position.y = 0.012;
+        const beacon = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.025, 0.025, 1.35, 8),
+            new THREE.MeshBasicMaterial({ color: 0xa5f3fc, transparent: true, opacity: 0.4, depthWrite: false }),
+        );
+        beacon.position.y = 0.68;
+        group.add(ring, innerRing, beacon);
+        group.visible = false;
+        return group;
+    }
+
     makeShieldAura() {
         const group = new THREE.Group();
         const aura = new THREE.Mesh(
@@ -2456,11 +3322,18 @@ class RpgThreeScene {
         });
 
         const shadow = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.6, 0.6, 0.025, 36),
+            new THREE.CylinderGeometry(0.6, 0.6, 0.025, 20),
             new THREE.MeshBasicMaterial({ color: 0x020617, transparent: true, opacity: 0.18 * opacity, depthWrite: false }),
         );
         shadow.scale.z = 0.72;
         shadow.position.y = 0.02;
+        const roleColor = options.role === 'enemy' ? 0xfca5a5 : (options.role === 'npc' ? 0x93c5fd : primary);
+        const roleRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.48, 0.54, 16),
+            new THREE.MeshBasicMaterial({ color: roleColor, transparent: true, opacity: 0.56 * opacity, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        roleRing.rotation.x = -Math.PI / 2;
+        roleRing.position.y = 0.045;
 
         // Pinggul + torso yang mengecil ke atas (siluet lebih manusiawi).
         const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.28, 18), material(dark, dark, 0.04));
@@ -2519,12 +3392,12 @@ class RpgThreeScene {
         rightLeg.position.set(0.17, 0.62, 0);
 
         group.add(
-            shadow, hips, torso, chest, lShoulder, rShoulder, neck, head, hair,
+            shadow, roleRing, hips, torso, chest, lShoulder, rShoulder, neck, head, hair,
             leftArm, rightArm, leftLeg, rightLeg,
             this.makeAvatarBadgeSprite(options.avatar || '?', primary, { opacity, y: 1.86, scale: 0.5 }),
             this.makeTextSprite(options.label || 'NPC', options.labelColor || primary, { opacity, y: 2.4 }),
         );
-        group.userData.humanoidParts = { leftArm, rightArm, leftLeg, rightLeg, head };
+        group.userData.humanoidParts = { leftArm, rightArm, leftLeg, rightLeg, head, roleRing };
         group.userData.walkPhase = Math.random() * Math.PI * 2;
         return group;
     }
@@ -2548,6 +3421,10 @@ class RpgThreeScene {
         parts.leftArm.rotation.z = 0.06 + (moving ? 0 : Math.sin(elapsed * 1.6) * 0.02);
         parts.rightArm.rotation.z = -0.06 - (moving ? 0 : Math.sin(elapsed * 1.6) * 0.02);
         parts.head.position.y = 1.82 + Math.sin(phase * 2) * (moving ? 0.03 : 0.014);
+        if (parts.roleRing) {
+            parts.roleRing.rotation.z += delta * (moving ? 1.8 : 0.7);
+            parts.roleRing.material.opacity = 0.42 + (Math.sin(elapsed * 3 + index) * 0.12);
+        }
         object.position.y = Math.sin(elapsed * 2.1 + index) * (moving ? 0.035 : 0.02);
     }
 
@@ -2643,12 +3520,20 @@ class RpgThreeScene {
         // Peluru terbang nyata (bola bercahaya + trail). Dipakai berulang lewat pool.
         this.playerShots = [];
         this.shotPool = [];
-        this.prebuilt.shotGeometry = new THREE.SphereGeometry(0.12, 12, 10);
-        this.prebuilt.shotMaterial = new THREE.MeshBasicMaterial({ color: 0xfde047 });
-        this.prebuilt.tracerMaterial = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.5 });
-        // Muzzle flash sprite di ujung senjata.
-        this.muzzleFlash = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xfff3c4, transparent: true, opacity: 0, depthWrite: false }));
-        this.muzzleFlash.scale.set(0.6, 0.6, 1);
+        this.impactPool = [];
+        this.impacts = [];
+        this.prebuilt.shotGeometry = new THREE.SphereGeometry(0.12, 10, 8);
+        this.prebuilt.shotMaterial = new THREE.MeshBasicMaterial({ color: this.inkwaveMode ? INKWAVE_TEAM_COLORS.pkg : 0xfde047 });
+        this.prebuilt.tracerMaterial = new THREE.MeshBasicMaterial({ color: this.inkwaveMode ? 0x67e8f9 : 0xfbbf24, transparent: true, opacity: 0.72, depthWrite: false });
+        // Primitif kecil, dipakai ulang untuk kilatan moncong tanpa tekstur atau partikel.
+        this.muzzleFlash = new THREE.Group();
+        const flashMaterial = new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0, depthWrite: false });
+        const flashCore = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), flashMaterial);
+        const flashRay = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.5, 4), flashMaterial);
+        flashRay.rotation.x = -Math.PI / 2;
+        flashRay.position.z = -0.22;
+        this.muzzleFlash.add(flashCore, flashRay);
+        this.muzzleFlash.userData.materials = [flashMaterial];
         this.muzzleFlash.visible = false;
         this.scene.add(this.muzzleFlash);
         this.setupAudio();
@@ -2659,8 +3544,9 @@ class RpgThreeScene {
         if (!mesh) {
             mesh = new THREE.Group();
             const core = new THREE.Mesh(this.prebuilt.shotGeometry, this.prebuilt.shotMaterial);
-            const tracer = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 8), this.prebuilt.tracerMaterial);
+            const tracer = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.35, 6), this.prebuilt.tracerMaterial);
             tracer.rotation.x = Math.PI / 2; // sumbu Z
+            tracer.position.z = 0.52;
             // Tidak memakai PointLight per peluru (penyebab lag). Material sudah terang sendiri.
             mesh.add(core, tracer);
             mesh.userData.tracer = tracer;
@@ -2868,13 +3754,15 @@ class RpgThreeScene {
     }
 
     flashShot(dx, dy) {
-        // Tembak manual: arah = pandangan kamera (yaw).
-        const dir = this.directionVectorFromYaw ? this.directionVectorFromYaw() : { dx, dz: -1 };
+        // InkWave locks a line-of-sight target; adventure retains free camera-facing visuals.
+        const dir = this.inkwaveMode
+            ? { dx: Number(dx || 0), dz: -Number(dy || 0) }
+            : (this.directionVectorFromYaw ? this.directionVectorFromYaw() : { dx: 0, dz: -1 });
         this.spawnShotVisual(Number(dir.dx || 0), Number(dir.dz || 0));
     }
 
     // Tembakan visual dari MONCONG SENJATA searah (vx,vz) dunia. Dipakai manual & auto/boss.
-    spawnShotVisual(vxRaw, vzRaw) {
+    spawnShotVisual(vxRaw, vzRaw, options = null) {
         if (!this.playerShots) return;
         let vx = Number(vxRaw || 0);
         let vz = Number(vzRaw || 0);
@@ -2883,12 +3771,13 @@ class RpgThreeScene {
 
         // Arah "kanan" relatif untuk menggeser origin ke sisi senjata (kanan-bawah layar).
         const rx = -vz, rz = vx;
-        const originX = this.camera.position.x + vx * 1.3 + rx * 0.42;
-        const originZ = this.camera.position.z + vz * 1.3 + rz * 0.42;
+        const originBase = this.inkwaveMode ? this.playerVisual : this.camera.position;
+        const originX = Number(options?.originX ?? (originBase.x + vx * 0.72 + rx * 0.34));
+        const originZ = Number(options?.originZ ?? (originBase.z + vz * 0.72 + rz * 0.34));
         const originY = CAMERA_HEIGHT * 0.72;
 
         // Batasi jumlah peluru aktif agar tak nge-lag saat beruntun.
-        if (this.playerShots.length >= 14) {
+        if (this.playerShots.length >= (this.inkwaveMode ? INKWAVE_PLAYER_SHOT_CAP : 14)) {
             const oldest = this.playerShots.shift();
             if (oldest) this.releaseShotMesh(oldest.mesh);
         }
@@ -2902,18 +3791,140 @@ class RpgThreeScene {
             x: originX, y: originY, z: originZ,
             vx: vx * SHOT_SPEED, vz: vz * SHOT_SPEED,
             born: performance.now(),
-            ttl: 650,
+            ttl: this.inkwaveMode ? 700 : 650,
+            collision: !!options?.collision,
+            targetId: options?.targetId ?? null,
+            travelled: 0,
         });
 
         if (this.muzzleFlash) {
             this.muzzleFlash.position.set(originX, originY, originZ);
-            this.muzzleFlash.material.opacity = 0.9;
+            this.muzzleFlash.userData.materials.forEach((material) => { material.opacity = 0.9; });
             this.muzzleFlash.visible = true;
             window.clearTimeout(this._muzzleTimer);
             this._muzzleTimer = window.setTimeout(() => {
-                if (this.muzzleFlash) { this.muzzleFlash.material.opacity = 0; this.muzzleFlash.visible = false; }
+                if (this.muzzleFlash) {
+                    this.muzzleFlash.userData.materials.forEach((material) => { material.opacity = 0; });
+                    this.muzzleFlash.visible = false;
+                }
             }, 60);
         }
+    }
+
+    fireInkWaveEnemyShot(fromX, fromY, options = {}) {
+        if (!this.inkwaveMode || this.isDialogOpen() || this.state.inkwaveCombat?.locked) return;
+        if (this.inkWaveEnemyShots.length >= INKWAVE_ENEMY_SHOT_CAP) {
+            const oldest = this.inkWaveEnemyShots.shift();
+            oldest.mesh.visible = false;
+            this.inkWaveEnemyShotPool.push(oldest.mesh);
+        }
+        const from = this.tileToWorld(Number(fromX), Number(fromY));
+        const dx = this.playerVisual.x - from.x;
+        const dz = this.playerVisual.z - from.z;
+        const length = Math.hypot(dx, dz) || 1;
+        let mesh = this.inkWaveEnemyShotPool.pop();
+        if (!mesh) {
+            mesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: INKWAVE_TEAM_COLORS.rival }));
+            this.inkWaveEffectGroup.add(mesh);
+        }
+        mesh.visible = true;
+        mesh.position.set(from.x, CAMERA_HEIGHT * 0.72, from.z);
+        const speed = Math.max(1, Number(options.speed || 5.4));
+        this.inkWaveEnemyShots.push({
+            mesh,
+            vx: (dx / length) * speed,
+            vz: (dz / length) * speed,
+            damage: Math.max(0, Number(options.damage || 14)),
+            ttl: performance.now() + Math.max(200, Number(options.ttlMs || 1400)),
+        });
+    }
+
+    clearInkWaveHostileShots() {
+        if (!this.inkwaveMode) return;
+        this.inkWaveEnemyShots.forEach((shot) => {
+            shot.mesh.visible = false;
+            this.inkWaveEnemyShotPool.push(shot.mesh);
+        });
+        this.inkWaveEnemyShots.length = 0;
+    }
+
+    dispatchInkWaveEnemyDamage(amount) {
+        this.invokeControl('enemyDamage', { amount: Math.max(0, Number(amount || 0)) });
+        this.lastStateSyncAt = 0;
+    }
+
+    updateInkWaveEnemyShots(delta) {
+        if (!this.inkwaveMode || !this.inkWaveEnemyShots.length) return;
+        if (this.state.inkwaveCombat?.locked) {
+            this.clearInkWaveHostileShots();
+            return;
+        }
+        const now = performance.now();
+        let write = 0;
+        for (let index = 0; index < this.inkWaveEnemyShots.length; index++) {
+            const shot = this.inkWaveEnemyShots[index];
+            const previousX = shot.mesh.position.x;
+            const previousZ = shot.mesh.position.z;
+            const stepX = shot.vx * delta;
+            const stepZ = shot.vz * delta;
+            shot.mesh.position.x += stepX;
+            shot.mesh.position.z += stepZ;
+            const lengthSq = (stepX * stepX) + (stepZ * stepZ);
+            const samples = Math.max(1, Math.ceil(Math.sqrt(lengthSq) / (TILE_SIZE * 0.25)));
+            let blocked = false;
+            for (let sample = 1; sample <= samples; sample += 1) {
+                const ratio = sample / samples;
+                if (this.isObstacleWorldPoint(previousX + (stepX * ratio), previousZ + (stepZ * ratio))) { blocked = true; break; }
+            }
+            const projection = lengthSq > 0 ? Math.max(0, Math.min(1, (((this.playerVisual.x - previousX) * stepX) + ((this.playerVisual.z - previousZ) * stepZ)) / lengthSq)) : 0;
+            const hitPlayer = !blocked && Math.hypot(this.playerVisual.x - (previousX + stepX * projection), this.playerVisual.z - (previousZ + stepZ * projection)) <= PLAYER_RADIUS * 0.9;
+            if (!blocked && !hitPlayer && now < shot.ttl) {
+                this.inkWaveEnemyShots[write++] = shot;
+            } else {
+                shot.mesh.visible = false;
+                this.inkWaveEnemyShotPool.push(shot.mesh);
+                if (blocked || hitPlayer) this.spawnImpactVisual(shot.mesh.position.x, shot.mesh.position.z);
+                if (hitPlayer) {
+                    const airborneFactor = this.isInkWaveAirborne() ? 0.72 : 1;
+                    this.dispatchInkWaveEnemyDamage(shot.damage * airborneFactor * this.inkWaveEvasionHitMultiplier());
+                }
+            }
+        }
+        this.inkWaveEnemyShots.length = write;
+    }
+
+    fireInkWaveAllyShot(fromX, fromY, toX, toY) {
+        if (!this.inkwaveMode || this.state.inkwaveCombat?.locked) return;
+        if (this.inkWaveAllyShots.length >= 12) {
+            const oldest = this.inkWaveAllyShots.shift();
+            oldest.mesh.visible = false;
+            this.inkWaveAllyShotPool.push(oldest.mesh);
+        }
+        const from = this.tileToWorld(Number(fromX), Number(fromY));
+        const to = this.tileToWorld(Number(toX), Number(toY));
+        const dx = to.x - from.x, dz = to.z - from.z;
+        const length = Math.hypot(dx, dz) || 1;
+        let mesh = this.inkWaveAllyShotPool.pop();
+        if (!mesh) {
+            mesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 4), new THREE.MeshBasicMaterial({ color: INKWAVE_TEAM_COLORS.pkg }));
+            this.inkWaveEffectGroup.add(mesh);
+        }
+        mesh.visible = true;
+        mesh.position.set(from.x, CAMERA_HEIGHT * 0.68, from.z);
+        this.inkWaveAllyShots.push({ mesh, vx: (dx / length) * 5.2, vz: (dz / length) * 5.2, ttl: performance.now() + 1150 });
+    }
+
+    updateInkWaveAllyShots(delta) {
+        if (!this.inkwaveMode || !this.inkWaveAllyShots.length) return;
+        const now = performance.now();
+        let write = 0;
+        this.inkWaveAllyShots.forEach((shot) => {
+            shot.mesh.position.x += shot.vx * delta;
+            shot.mesh.position.z += shot.vz * delta;
+            if (now < shot.ttl && !this.isObstacleWorldPoint(shot.mesh.position.x, shot.mesh.position.z)) this.inkWaveAllyShots[write++] = shot;
+            else { shot.mesh.visible = false; this.inkWaveAllyShotPool.push(shot.mesh); }
+        });
+        this.inkWaveAllyShots.length = write;
     }
 
     // Tembakan menuju sebuah petak (dipakai auto-shoot / tembak bos dari Alpine).
@@ -2926,21 +3937,133 @@ class RpgThreeScene {
         this.playSound('shot');
     }
 
-    updatePlayerShots(delta) {
-        if (!this.playerShots || !this.playerShots.length) return;
-        const now = performance.now();
-        const survive = [];
-        for (const shot of this.playerShots) {
-            shot.x += shot.vx * delta;
-            shot.z += shot.vz * delta;
-            shot.mesh.position.set(shot.x, shot.y, shot.z);
-            if (now - shot.born < shot.ttl) {
-                survive.push(shot);
-            } else {
-                this.releaseShotMesh(shot.mesh);
-            }
+    spawnImpactVisual(x, z) {
+        let impact = this.impactPool.pop();
+        if (!impact) {
+            impact = new THREE.Group();
+            const material = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 1, depthWrite: false, side: THREE.DoubleSide });
+            const ring = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.2, 12), material);
+            ring.rotation.x = -Math.PI / 2;
+            const burst = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), material.clone());
+            impact.add(ring, burst);
+            impact.userData.materials = [material, burst.material];
         }
-        this.playerShots = survive;
+        impact.position.set(x, CAMERA_HEIGHT * 0.78, z);
+        impact.scale.setScalar(0.45);
+        impact.userData.materials.forEach((material) => { material.opacity = 1; });
+        impact.visible = true;
+        this.scene.add(impact);
+        impact.userData.expiresAt = performance.now() + 220;
+        this.impacts.push(impact);
+        if (this.inkwaveMode) this.spawnInkWavePaintPulse(x, z);
+    }
+
+    spawnInkWavePaintPulse(x, z) {
+        if (!this.inkWaveEffectGroup) return;
+        if (this.inkWaveEffects.length >= INKWAVE_MAX_EFFECTS) {
+            const oldest = this.inkWaveEffects.shift();
+            oldest.visible = false;
+            this.inkWaveEffectPool.push(oldest);
+        }
+        const pulse = this.inkWaveEffectPool.pop() || new THREE.Mesh(
+            new THREE.RingGeometry(0.18, 0.32, 12),
+            new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }),
+        );
+        pulse.position.set(x, 0.075, z);
+        pulse.rotation.x = -Math.PI / 2;
+        pulse.scale.setScalar(0.5);
+        pulse.visible = true;
+        pulse.userData.expiresAt = performance.now() + 360;
+        this.inkWaveEffectGroup.add(pulse);
+        this.inkWaveEffects.push(pulse);
+    }
+
+    updatePlayerShots(delta) {
+        if (this.state.inkwaveCombat?.locked) {
+            this.inkWaveFireHeld = false;
+            return;
+        }
+        const now = performance.now();
+        if (this.playerShots?.length) {
+            let write = 0;
+            for (let index = 0; index < this.playerShots.length; index += 1) {
+                const shot = this.playerShots[index];
+                const stepX = shot.vx * delta;
+                const stepZ = shot.vz * delta;
+                const previousX = shot.x;
+                const previousZ = shot.z;
+                shot.x += stepX;
+                shot.z += stepZ;
+                const stepLengthSq = (stepX * stepX) + (stepZ * stepZ);
+                shot.travelled += Math.sqrt(stepLengthSq);
+                shot.mesh.position.set(shot.x, shot.y, shot.z);
+                let hitEnemy = null;
+                let collided = false;
+                if (shot.collision) {
+                    const obstacleSteps = Math.max(1, Math.ceil(Math.sqrt(stepLengthSq) / (TILE_SIZE * 0.35)));
+                    for (let sample = 1; sample <= obstacleSteps; sample += 1) {
+                        const ratio = sample / obstacleSteps;
+                        if (this.isObstacleWorldPoint(previousX + (stepX * ratio), previousZ + (stepZ * ratio))) {
+                            collided = true;
+                            break;
+                        }
+                    }
+                }
+                if (shot.collision && !collided) {
+                    const enemies = this.state.enemies || [];
+                    for (let enemyIndex = 0; enemyIndex < enemies.length; enemyIndex += 1) {
+                        const enemy = enemies[enemyIndex];
+                        const pos = this.inkWaveActorWorldPosition(enemy);
+                        const projection = stepLengthSq > 0
+                            ? Math.max(0, Math.min(1, (((pos.x - previousX) * stepX) + ((pos.z - previousZ) * stepZ)) / stepLengthSq))
+                            : 0;
+                        const nearestX = previousX + (stepX * projection);
+                        const nearestZ = previousZ + (stepZ * projection);
+                        if (Math.hypot(pos.x - nearestX, pos.z - nearestZ) <= INKWAVE_ENEMY_HIT_RADIUS) {
+                            hitEnemy = enemy;
+                            collided = true;
+                            break;
+                        }
+                    }
+                }
+                const alive = !collided && shot.travelled < INKWAVE_SHOT_RANGE && now - shot.born < shot.ttl;
+                if (alive) {
+                    this.playerShots[write++] = shot;
+                } else {
+                    this.releaseShotMesh(shot.mesh);
+                    if (collided) this.spawnImpactVisual(shot.x, shot.z);
+                    if (hitEnemy) this.dispatchInkWaveShoot({ enemy: hitEnemy });
+                }
+            }
+            this.playerShots.length = write;
+        }
+
+        this.inkWaveEffects = this.inkWaveEffects.filter((pulse) => {
+            const remaining = Number(pulse.userData.expiresAt || 0) - now;
+            if (remaining > 0) {
+                const progress = clamp(remaining / 360, 0, 1);
+                pulse.material.opacity = progress * 0.8;
+                pulse.scale.setScalar(0.5 + ((1 - progress) * 4));
+                return true;
+            }
+            pulse.visible = false;
+            this.inkWaveEffectPool.push(pulse);
+            return false;
+        });
+
+        this.impacts = this.impacts.filter((impact) => {
+            if (now < Number(impact.userData.expiresAt || 0)) {
+                const progress = clamp((Number(impact.userData.expiresAt) - now) / 220, 0, 1);
+                impact.userData.materials.forEach((material) => { material.opacity = progress; });
+                impact.scale.setScalar(0.45 + ((1 - progress) * 1.15));
+                impact.rotation.y += delta * 8;
+                return true;
+            }
+            this.scene.remove(impact);
+            impact.visible = false;
+            this.impactPool.push(impact);
+            return false;
+        });
     }
 
     resize() {

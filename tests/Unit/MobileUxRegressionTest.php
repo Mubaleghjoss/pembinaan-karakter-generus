@@ -126,6 +126,20 @@ class MobileUxRegressionTest extends TestCase
         $this->assertStringContainsString('closeGrupConversation()', file_get_contents(dirname(__DIR__, 2).'/resources/views/pamong/chat/partials/grup.blade.php'));
     }
 
+    public function test_admin_materi_controls_wrap_without_forcing_mobile_horizontal_overflow(): void
+    {
+        $materi = file_get_contents(dirname(__DIR__, 2).'/resources/views/materi/index.blade.php');
+        $folderForm = file_get_contents(dirname(__DIR__, 2).'/resources/views/materi/partials/folder-edit-form.blade.php');
+
+        $this->assertStringContainsString('grid min-w-0 grid-cols-1', $materi);
+        $this->assertStringContainsString('class="flex min-w-0 flex-wrap gap-3"', $materi);
+        $this->assertStringContainsString('class="min-w-0 flex-1 px-3 py-2 pkg-field text-sm sm:min-w-[200px]"', $materi);
+        $this->assertStringContainsString('class="min-w-0 max-w-full px-3 py-2 pkg-field text-sm sm:flex-1"', $materi);
+        $this->assertStringContainsString('class="pkg-panel min-w-0 p-4"', $materi);
+        $this->assertStringContainsString('class="mt-3 min-w-0 space-y-3', $folderForm);
+        $this->assertStringContainsString('w-full min-w-0 max-w-full pkg-field text-sm', $folderForm);
+    }
+
     public function test_lazy_tab_panels_and_mobile_tables_are_enabled(): void
     {
         $tabPanel = file_get_contents(dirname(__DIR__, 2).'/resources/views/components/tab-panel.blade.php');
@@ -189,6 +203,60 @@ class MobileUxRegressionTest extends TestCase
         $this->assertStringContainsString('prefers-reduced-motion', $styles);
         $this->assertStringContainsString('scroll-snap-type: x mandatory', $styles);
         $this->assertStringContainsString('env(safe-area-inset-bottom)', $styles);
+    }
+
+    public function test_student_and_materi_lists_use_compact_mobile_cards_without_changing_desktop_tables(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $students = file_get_contents($root.'/resources/views/siswa/partials/data.blade.php');
+        $materi = file_get_contents($root.'/resources/views/materi/index.blade.php');
+
+        $this->assertStringContainsString('class="pkg-cards-mobile"', $students);
+        $this->assertStringContainsString('class="pkg-table-desktop overflow-x-auto pkg-mobile-table"', $students);
+        $this->assertStringContainsString('x-data="{ detailsOpen: false }"', $students);
+        $this->assertStringContainsString('@click="detailsOpen = !detailsOpen"', $students);
+        $this->assertStringContainsString(':aria-expanded="detailsOpen.toString()"', $students);
+        $this->assertStringContainsString(':aria-controls="`student-mobile-details-${student.id}`"', $students);
+        $this->assertStringContainsString('x-cloak x-show="detailsOpen"', $students);
+        $this->assertStringContainsString('Tampilkan detail dan aksi', $students);
+        $this->assertStringContainsString('Lihat Biodata', $students);
+        $this->assertStringContainsString('pkg-data-card-title" x-text="student.nama"', $students);
+        $this->assertStringContainsString('pkg-data-card-sub" x-text="student.nis', $students);
+        $this->assertStringContainsString("hasPamongCrudPermission('siswa', 'edit')", $students);
+        $this->assertStringContainsString("hasPamongCrudPermission('siswa', 'delete')", $students);
+        $this->assertStringContainsString('openAlumniModal(student)', $students);
+
+        $this->assertStringContainsString('class="pkg-cards-mobile"', $materi);
+        $this->assertStringContainsString('class="pkg-table-desktop pkg-card"', $materi);
+        $this->assertStringContainsString('x-data="{ detailsOpen: false }"', $materi);
+        $this->assertStringContainsString('@click="detailsOpen = !detailsOpen"', $materi);
+        $this->assertStringContainsString(':aria-expanded="detailsOpen.toString()"', $materi);
+        $this->assertStringContainsString('aria-controls="materi-mobile-details-{{ $item->id }}"', $materi);
+        $this->assertStringContainsString('x-cloak x-show="detailsOpen"', $materi);
+        $this->assertStringContainsString('pkg-data-card-title', $materi);
+        $this->assertStringContainsString('Str::limit($item->deskripsi, 100)', $materi);
+        $this->assertStringContainsString('Tampilkan detail dan aksi', $materi);
+        $this->assertStringContainsString('Lihat Detail', $materi);
+        $this->assertStringContainsString("route('materi.edit', \$item)", $materi);
+        $this->assertStringContainsString("route('materi.toggle-status', \$item)", $materi);
+    }
+
+    public function test_mobile_disclosures_have_a_consistent_state_indicator_and_close_sibling_cards(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $styles = file_get_contents($root.'/resources/css/app.css');
+        $students = file_get_contents($root.'/resources/views/siswa/partials/data.blade.php');
+        $materi = file_get_contents($root.'/resources/views/materi/index.blade.php');
+        $users = file_get_contents($root.'/resources/views/users/index.blade.php');
+        $verification = file_get_contents($root.'/resources/views/tugas-pkg/verification/index.blade.php');
+
+        $this->assertStringContainsString('.pkg-mobile-disclosure[open] > summary::after', $styles);
+        $this->assertStringContainsString("closest('a, button, input, label, form')", $students);
+        $this->assertStringContainsString("closest('a, button, input, label, form')", $materi);
+        $this->assertStringContainsString("closest('a, button, input, label, form')", $users);
+        $this->assertStringContainsString("detailsOpen ? 'rotate-180' : ''", $students);
+        $this->assertStringContainsString("detailsOpen ? 'rotate-180' : ''", $materi);
+        $this->assertStringContainsString('name="pkg-mobile-card" class="pkg-mobile-disclosure', $verification);
     }
 
     public function test_interactive_tables_use_mobile_cards_or_an_explicit_mobile_alternative(): void
