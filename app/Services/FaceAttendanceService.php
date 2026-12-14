@@ -34,6 +34,17 @@ class FaceAttendanceService
             ->first();
     }
 
+    /**
+     * Profile compatible with the native Android MobileFaceNet contract.
+     * Web Human.js profiles must never make the Android client appear ready.
+     */
+    public function mobileProfileFor(object $subject): ?FaceProfile
+    {
+        $profile = $this->activeProfileFor($subject);
+
+        return $profile && $profile->usesFaceModelContract() ? $profile : null;
+    }
+
     public function enrollmentEnabledFor(object $subject): bool
     {
         $config = $this->config();
@@ -76,7 +87,9 @@ class FaceAttendanceService
             'photo_path' => $photoPath,
             'status' => FaceProfile::STATUS_ACTIVE,
             'enrolled_by_user_id' => $enrolledByUserId,
-            'metadata' => $metadata ?: null,
+            'metadata' => array_merge($metadata, [
+                'face_model' => FaceProfile::faceModelContract(),
+            ]),
         ]);
         $profile->setDescriptor($descriptor);
         $profile->save();
@@ -149,7 +162,12 @@ class FaceAttendanceService
         return $best;
     }
 
-    public function findBestProfileMatch(array $descriptor, array $subjectTypes): ?array
+    public function findBestProfileMatch(
+        array $descriptor,
+        array $subjectTypes,
+        ?object $onlySubject = null,
+        bool $requireMobileFaceNetContract = false
+    ): ?array
     {
         $this->validateDescriptor($descriptor);
 
@@ -161,7 +179,7 @@ class FaceAttendanceService
             ->active()
             ->whereIn('subject_type', $subjectTypes)
             ->orderBy('id')
-            ->chunk(100, function ($profiles) use ($descriptor, $threshold, &$best) {
+            ->chunk(100, function ($profiles) use ($descriptor, $threshold, $onlySubject, $requireMobileFaceNetContract, &$best) {
                 foreach ($profiles as $profile) {
                     try {
                         $storedDescriptor = $profile->descriptor();
@@ -170,11 +188,15 @@ class FaceAttendanceService
                         continue;
                     }
 
-                    if (count($storedDescriptor) !== count($descriptor)) {
+                    if (($requireMobileFaceNetContract && ! $profile->usesFaceModelContract()) || count($storedDescriptor) !== count($descriptor)) {
                         continue;
                     }
 
                     $subject = $profile->subject();
+
+                    if ($onlySubject !== null && (! $subject || (string) $subject->getMorphClass() !== (string) $onlySubject->getMorphClass() || (int) $subject->getKey() !== (int) $onlySubject->getKey())) {
+                        continue;
+                    }
 
                     if (! $this->subjectCanAttend($subject)) {
                         continue;

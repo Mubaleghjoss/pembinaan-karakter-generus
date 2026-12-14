@@ -1,6 +1,7 @@
 <?php
 
 use App\Exceptions\BusinessException;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
@@ -35,6 +36,8 @@ return Application::configure(basePath: dirname(__DIR__))
         __DIR__.'/../app/Console/Commands',
     ])
     ->withMiddleware(function (Middleware $middleware) {
+        $middleware->trustProxies(at: ['127.0.0.1']);
+
         $middleware->alias([
             'role.permission' => \App\Http\Middleware\RolePermission::class,
             'sanitize' => \App\Http\Middleware\SanitizeInput::class,
@@ -125,12 +128,16 @@ return Application::configure(basePath: dirname(__DIR__))
                 ], 401);
             }
 
-            // Handle AccessDeniedHttpException
-            if ($e instanceof AccessDeniedHttpException) {
+            // Handle authorization failures, including Sanctum abilities.
+            if ($e instanceof AuthorizationException || $e instanceof AccessDeniedHttpException) {
+                $previous = $e->getPrevious();
+                $missingAbility = $e instanceof MissingAbilityException
+                    || $previous instanceof MissingAbilityException;
+
                 return response()->json([
                     'success' => false,
                     'error' => 'Forbidden',
-                    'message' => $e->getMessage() ?: 'Akses ditolak',
+                    'message' => $missingAbility ? 'Invalid ability provided.' : 'Akses ditolak',
                     'code' => 'FORBIDDEN',
                 ], 403);
             }
@@ -142,15 +149,6 @@ return Application::configure(basePath: dirname(__DIR__))
                     'message' => 'Token tidak memiliki akses chat mobile.',
                     'code' => 'MISSING_ABILITY',
                 ], 403);
-            }
-
-            if ($e instanceof HttpExceptionInterface) {
-                return response()->json([
-                    'success' => false,
-                    'error' => $e->getMessage() ?: 'HTTP error',
-                    'message' => $e->getMessage() ?: 'Permintaan tidak dapat diproses',
-                    'code' => 'HTTP_ERROR',
-                ], $e->getStatusCode());
             }
 
             // Handle BusinessException
@@ -167,6 +165,21 @@ return Application::configure(basePath: dirname(__DIR__))
                 }
 
                 return response()->json($responseData, $e->getHttpStatus());
+            }
+
+            // Preserve HTTP status for controller aborts not covered above.
+            if ($e instanceof HttpExceptionInterface) {
+                $isServerError = $e->getStatusCode() >= 500;
+                $message = $isServerError && app()->environment('production')
+                    ? 'Terjadi kesalahan pada server'
+                    : $e->getMessage();
+
+                return response()->json([
+                    'success' => false,
+                    'error' => $e->getStatusCode() === 403 ? 'Forbidden' : 'HTTP error',
+                    'message' => $message,
+                    'code' => $e->getStatusCode() === 403 ? 'FORBIDDEN' : 'HTTP_ERROR',
+                ], $e->getStatusCode(), $e->getHeaders());
             }
 
             // Handle generic exceptions (production mode)

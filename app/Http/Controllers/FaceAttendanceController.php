@@ -112,6 +112,19 @@ class FaceAttendanceController extends Controller
 
     public function scan(Request $request): JsonResponse
     {
+        // Native API scans are scoped to the authenticated account. The submitted
+        // descriptor must never be allowed to identify another account.
+        $authenticatedSubject = $request->is('api/*')
+            ? $this->authenticatedSubject($request)
+            : null;
+
+        if ($request->is('api/*') && ! $authenticatedSubject) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun tidak dikenali. Silakan login ulang.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'descriptor' => ['required', 'array', 'min:32', 'max:4096'],
             'descriptor.*' => ['required', 'numeric'],
@@ -151,7 +164,12 @@ class FaceAttendanceController extends Controller
             }
 
             $location = $this->faceAttendanceService->validateLocation($validated['location']);
-            $match = $this->faceAttendanceService->findBestProfileMatch($validated['descriptor'], $eligibleTypes);
+            $match = $this->faceAttendanceService->findBestProfileMatch(
+                $validated['descriptor'],
+                $eligibleTypes,
+                $authenticatedSubject,
+                $request->is('api/*')
+            );
 
             if (! $match || ! $match['accepted']) {
                 return $this->faceNotMatchedResponse($eligibleTypes, $match);
@@ -196,8 +214,20 @@ class FaceAttendanceController extends Controller
         }
     }
 
-    private function authenticatedSubject(Request $request): Siswa|User|null
+    protected function authenticatedSubject(Request $request): Siswa|User|null
     {
+        // Native mobile requests authenticate through Sanctum. Keep the
+        // session-guard fallback for the existing web enrollment page.
+        $tokenSubject = $request->user();
+
+        if ($tokenSubject instanceof Siswa) {
+            return $tokenSubject;
+        }
+
+        if ($tokenSubject instanceof User && $tokenSubject->hasAnyRole(User::attendanceRoleNames())) {
+            return $tokenSubject;
+        }
+
         $siswa = Auth::guard('siswa')->user();
 
         if ($siswa instanceof Siswa) {

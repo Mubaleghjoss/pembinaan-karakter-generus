@@ -10,7 +10,9 @@ use App\Models\QuranReadingEntry;
 use App\Models\QuranReadingScan;
 use App\Models\QuranReadingSheet;
 use App\Models\Role;
+use App\Models\Setting;
 use App\Models\Siswa;
+use App\Models\ThemeSetting;
 use App\Models\User;
 use App\Services\QuranKhatamService;
 use App\Services\QuranReadingScanService;
@@ -27,16 +29,43 @@ class QuranReadingFeatureTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_public_quran_gallery_picker_does_not_force_the_camera(): void
+    public function test_home_links_to_each_public_scan_mode(): void
+    {
+        $this->get(route('public.index'))
+            ->assertOk()
+            ->assertSee('Scan Presensi Sekarang')
+            ->assertSee('href="'.route('public.scanner').'"', false)
+            ->assertSee("Scan Bacaan Al-Qur'an", false)
+            ->assertSee('href="'.route('public.scanner', ['mode' => 'quran']).'"', false);
+    }
+
+    public function test_public_layout_prefers_the_transparent_theme_logo_without_changing_share_metadata(): void
+    {
+        ThemeSetting::current()->update(['logo_path' => 'logos/transparent-share-logo.png']);
+        Setting::set('site_logo', 'logos/legacy-white-background.png');
+
+        $this->get(route('public.index'))
+            ->assertOk()
+            ->assertSee('src="'.asset('storage/logos/transparent-share-logo.png').'"', false)
+            ->assertDontSee('legacy-white-background.png')
+            ->assertSee('<meta property="og:image" content="'.asset('storage/logos/transparent-share-logo.png').'">', false);
+    }
+
+    public function test_public_quran_quick_picker_does_not_force_the_camera(): void
     {
         config()->set('quran-reading.scan_enabled', true);
 
         $this->get(route('public.scanner', ['mode' => 'quran']))
             ->assertOk()
-            ->assertSee('Pilih dari Galeri')
-            ->assertSee('Pilih PDF')
-            ->assertSee('accept="application/pdf,.pdf"', false)
-            ->assertSee('data-quran-scan-file', false)
+            ->assertSee('href="'.route('public.scanner').'"', false)
+            ->assertSee('href="'.route('public.scanner', ['mode' => 'quran']).'#quran"', false)
+            ->assertSee('aria-selected="false"', false)
+            ->assertSee('aria-selected="true"', false)
+            ->assertSee('Scan QR cepat')
+            ->assertSee('Pilih Gambar QR')
+            ->assertSee('data-quran-quick-file', false)
+            ->assertDontSee('Scan lembar lengkap')
+            ->assertDontSee('Pilih PDF')
             ->assertDontSee('capture="environment"', false);
     }
 
@@ -70,11 +99,53 @@ class QuranReadingFeatureTest extends TestCase
         $this->get(route('public.scanner', ['mode' => 'quran']))
             ->assertOk()
             ->assertSee('Lembar sudah dikenali. Menyiapkan identitas Generus...')
-            ->assertSee('data-auto-submit="false"', false)
-            ->assertSee('value="'.$payload.'"', false);
+            ->assertSee('data-prefilled-payload="'.$payload.'"', false)
+            ->assertSee('Scan QR cepat')
+            ->assertDontSee('Scan lembar lengkap');
 
         $invalidCode = $scanner->publicCode($sheet, bin2hex(random_bytes(16)));
         $this->get(route('public.quran.scan.open', ['code' => $invalidCode]))->assertNotFound();
+    }
+
+    public function test_monthly_pdf_qr_uses_compact_public_code_and_identifies_its_sheet(): void
+    {
+        config()->set('quran-reading.scan_enabled', true);
+        $siswa = Siswa::factory()->create();
+        $token = bin2hex(random_bytes(16));
+        $sheet = QuranReadingSheet::create([
+            'siswa_id' => $siswa->id,
+            'public_id' => (string) Str::uuid(),
+            'token_hash' => hash('sha256', $token),
+            'status' => 'active',
+            'sheet_type' => 'monthly',
+            'row_count' => 31,
+            'template_version' => 4,
+        ]);
+        $scanner = app(QuranReadingScanService::class);
+        $payload = $scanner->payload($sheet, $token);
+        $page = app(\App\Services\QuranReadingDocumentService::class)->monthlyPage($sheet, $token);
+
+        // The 44-character public code stays readable after PDF rasterization/screenshots.
+        $publicCode = $scanner->publicCode($sheet, $token);
+        $this->assertSame($payload, $page['qrPayload']);
+        $this->assertSame($this->quranQrDataUri($publicCode), $page['qrDataUri']);
+        $this->assertNotSame($this->quranQrDataUri($payload), $page['qrDataUri']);
+
+        $identify = $this->postJson(route('public.quran.barcode.identify'), ['sheet_payload' => $payload])
+            ->assertOk()
+            ->assertJsonPath('student.name', $siswa->nama);
+        $this->postJson(route('public.quran.barcode.store'), [
+            'flow_id' => $identify->json('flow_id'),
+            'surah_start' => 1,
+            'ayah_start' => 1,
+            'ayah_end' => 7,
+        ])->assertCreated();
+        $this->assertDatabaseHas('quran_reading_entries', ['sheet_id' => $sheet->id, 'siswa_id' => $siswa->id]);
+
+        $tamperedPayload = substr($payload, 0, -1).(str_ends_with($payload, 'A') ? 'B' : 'A');
+        $this->postJson(route('public.quran.barcode.identify'), ['sheet_payload' => $tamperedPayload])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('sheet_payload');
     }
 
     public function test_public_quick_barcode_creates_pending_entry_without_scan_file_or_pages(): void
@@ -370,7 +441,8 @@ class QuranReadingFeatureTest extends TestCase
             ->assertSee('Riwayat')
             ->assertSee('Catat Bacaan')
             ->assertSee('Scan Lembar')
-            ->assertSee('data-quran-scan-form', false);
+            ->assertSee('data-quran-quick-form', false)
+            ->assertDontSee('data-quran-scan-form', false);
 
         $this->actingAs($siswa, 'siswa')
             ->get(route('siswa.quran.index', ['tab' => 'tidak-valid']))
@@ -390,9 +462,66 @@ class QuranReadingFeatureTest extends TestCase
             ->assertSee('Scan Lembar')
             ->assertSee('Generus Tab');
 
+        $inputResponse = $this->actingAs($admin)
+            ->get(route('quran.index', ['tab' => 'input', 'siswa_id' => $siswa->id]))
+            ->assertOk()
+            ->assertSee('data-quran-input-form', false)
+            ->assertSee('name="siswa_id" value="'.$siswa->id.'"', false)
+            ->assertSee('data-quran-student-picker', false)
+            ->assertSee('Ganti Generus');
+        $inputHtml = $inputResponse->getContent();
+        $document = new \DOMDocument;
+        $useInternalErrors = libxml_use_internal_errors(true);
+        $document->loadHTML($inputHtml);
+        libxml_clear_errors();
+        libxml_use_internal_errors($useInternalErrors);
+        $inputPanel = (new \DOMXPath($document))->query('//*[@id="panel-input"]')->item(0);
+        $this->assertNotNull($inputPanel, 'Panel tab input harus dirender.');
+
+        $inputPanelHtml = $document->saveHTML($inputPanel);
+        $this->assertLessThan(
+            strpos($inputPanelHtml, 'data-quran-student-picker'),
+            strpos($inputPanelHtml, 'data-quran-input-form'),
+            'Form input harus dirender sebelum pemilih Generus yang diciutkan di panel input.'
+        );
+        $this->assertStringContainsString('<details class="pkg-panel overflow-hidden" data-quran-student-picker>', $inputPanelHtml);
+
         $this->actingAs($admin)
             ->get(route('quran.scan', $siswa))
             ->assertRedirect(route('quran.index', ['tab' => 'scan', 'siswa_id' => $siswa->id]).'#scan');
+    }
+
+    public function test_tracer_prioritizes_monthly_sheet_and_groups_advanced_documents(): void
+    {
+        $siswa = Siswa::factory()->create(['nama' => 'Generus Dokumen']);
+
+        $studentHtml = $this->actingAs($siswa, 'siswa')
+            ->get(route('siswa.quran.index'))
+            ->assertOk()
+            ->assertSee('Cetak Lembar Bulanan')
+            ->assertSee('Dokumen lanjutan')
+            ->assertSee('Peta Khatam')
+            ->assertSee('Paket Bolak-Balik')
+            ->assertSee('Laporan PDF')
+            ->getContent();
+        $this->assertLessThan(
+            strpos($studentHtml, 'Dokumen lanjutan'),
+            strpos($studentHtml, 'Cetak Lembar Bulanan'),
+            'Cetak lembar bulanan harus menjadi tindakan dokumen yang paling jelas untuk siswa.'
+        );
+
+        $adminHtml = $this->actingAs($this->admin())
+            ->get(route('quran.index', ['siswa_id' => $siswa->id]))
+            ->assertOk()
+            ->assertSee('Cetak Lembar Bulanan')
+            ->assertSee('Pilihan utama: satu halaman, 31 baris, dan dapat dipindai.')
+            ->assertSee('Dokumen lanjutan')
+            ->getContent();
+        $this->assertLessThan(
+            strpos($adminHtml, 'Dokumen lanjutan'),
+            strpos($adminHtml, 'Cetak Lembar Bulanan'),
+            'Cetak lembar bulanan harus menjadi tindakan dokumen yang paling jelas untuk operasional.'
+        );
     }
 
     public function test_structured_scan_requires_valid_sheet_qr_and_confirms_rows_idempotently(): void
@@ -414,13 +543,24 @@ class QuranReadingFeatureTest extends TestCase
         $upload = $this->actingAs($admin)->post(route('quran.scan.upload'), [
             'sheet_payload' => 'PKGQURAN:'.$sheet->public_id.':'.$token,
             'scan_image' => UploadedFile::fake()->image('lembar.jpg', 800, 1200),
+            'processed_image' => UploadedFile::fake()->image('lembar-lurus.jpg', 800, 1200),
         ]);
 
         $scan = QuranReadingScan::firstOrFail();
         $upload->assertRedirect(route('quran.scan.confirm', $scan));
         Storage::disk('local')->assertExists($scan->original_path);
+        Storage::disk('local')->assertExists($scan->processed_path);
 
         $this->actingAs($admin)->get(route('quran.scan.confirm', $scan))->assertOk();
+        $this->actingAs($admin)->get(route('quran.scan.image', $scan))
+            ->assertOk()
+            ->assertHeader('content-type', 'image/jpeg');
+
+        // A missing derived image must not hide the still-available upload.
+        Storage::disk('local')->delete($scan->processed_path);
+        $this->actingAs($admin)->get(route('quran.scan.image', $scan))
+            ->assertOk()
+            ->assertHeader('content-type', 'image/jpeg');
         $this->actingAs($admin)->post(route('quran.scan.confirm.store', $scan), [
             'rows' => [1 => $this->entryPayload(['row_number' => 1])],
         ])->assertRedirect(route('quran.index', ['tab' => 'rekap', 'siswa_id' => $siswa->id]).'#rekap');
@@ -762,6 +902,50 @@ class QuranReadingFeatureTest extends TestCase
         $this->actingAs($guru)->get(route('quran.index'))->assertRedirect();
     }
 
+    public function test_pamong_can_store_manual_and_barcode_entries_for_an_assigned_student(): void
+    {
+        config()->set('quran-reading.scan_enabled', true);
+        $assigned = Siswa::factory()->create(['nama' => 'Generus Binaan']);
+        $teacherRole = Role::query()->firstOrCreate(['name' => User::ROLE_TEACHER], [
+            'display_name' => 'Pamong', 'permissions' => [], 'is_active' => true,
+        ]);
+        $pamong = User::factory()->create(['role_id' => $teacherRole->id]);
+        PamongPermission::create([
+            'user_id' => $pamong->id,
+            'menu_permissions' => ['dashboard', 'tracer_bacaan_quran'],
+            'crud_permissions' => ['tracer_bacaan_quran' => ['view', 'create']],
+        ]);
+        PamongSiswa::create(['pamong_id' => $pamong->id, 'siswa_id' => $assigned->id]);
+
+        $this->actingAs($pamong)->post(route('quran.store'), $this->entryPayload(['siswa_id' => $assigned->id]))
+            ->assertRedirect()
+            ->assertSessionHas('success');
+        $this->assertDatabaseHas('quran_reading_entries', [
+            'siswa_id' => $assigned->id,
+            'source' => 'manual',
+            'status' => QuranReadingEntry::STATUS_VERIFIED,
+            'verified_by' => $pamong->id,
+        ]);
+
+        [, $payload] = $this->barcodeSheet($assigned);
+        $flow = $this->actingAs($pamong)
+            ->postJson(route('quran.barcode.identify'), ['sheet_payload' => $payload])
+            ->assertOk()
+            ->json('flow_id');
+        $this->actingAs($pamong)->postJson(route('quran.barcode.store'), [
+            'flow_id' => $flow,
+            'surah_start' => 2,
+            'ayah_start' => 1,
+            'ayah_end' => 5,
+        ])->assertCreated();
+        $this->assertDatabaseHas('quran_reading_entries', [
+            'siswa_id' => $assigned->id,
+            'source' => 'barcode_manual',
+            'status' => QuranReadingEntry::STATUS_VERIFIED,
+            'verified_by' => $pamong->id,
+        ]);
+    }
+
     public function test_view_only_pamong_does_not_see_input_or_scan_tabs(): void
     {
         config()->set('quran-reading.scan_enabled', true);
@@ -831,6 +1015,8 @@ class QuranReadingFeatureTest extends TestCase
 
     public function test_bulk_duplex_pdf_handles_forty_five_students_with_a_256_mb_limit(): void
     {
+        // Other tests/processes may have their own jobs; this test owns only new artifacts.
+        $temporaryPaths = glob(storage_path('app/private/quran-pdf-temp/*')) ?: [];
         $admin = $this->admin();
         $students = Siswa::factory()->count(45)->create();
 
@@ -843,7 +1029,11 @@ class QuranReadingFeatureTest extends TestCase
         $response->assertOk()->assertHeader('content-type', 'application/pdf');
         $this->assertSame(90, $this->pdfPageCount($response->getContent()));
         $this->assertSame(45, QuranReadingSheet::where('sheet_type', 'monthly')->count());
-        $this->assertSame([], glob(storage_path('app/private/quran-pdf-temp/*')) ?: []);
+
+        $remainingPaths = glob(storage_path('app/private/quran-pdf-temp/*')) ?: [];
+        $newPaths = array_values(array_diff($remainingPaths, $temporaryPaths));
+        sort($newPaths);
+        $this->assertSame([], $newPaths);
     }
 
     public function test_surah_reference_has_114_surahs_in_three_columns_and_masked_nis_without_qr(): void
@@ -944,6 +1134,14 @@ class QuranReadingFeatureTest extends TestCase
             'mushaf_label' => 'Mushaf Madinah',
             'notes' => 'Latihan tartil',
         ], $overrides);
+    }
+
+    private function quranQrDataUri(string $payload): string
+    {
+        $method = new \ReflectionMethod(\App\Services\QuranReadingDocumentService::class, 'qrDataUri');
+        $method->setAccessible(true);
+
+        return $method->invoke(app(\App\Services\QuranReadingDocumentService::class), $payload);
     }
 
     private function barcodeSheet(Siswa $siswa): array

@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\AdminMateriController;
 use App\Http\Controllers\Api\BinaanPamongController;
 use App\Http\Controllers\Api\CalendarController;
 use App\Http\Controllers\Api\DashboardController;
+use App\Http\Controllers\Api\FaceAttendanceController;
 use App\Http\Controllers\Api\GameController;
 use App\Http\Controllers\Api\GamifikasiController;
 use App\Http\Controllers\Api\KarakterLuhurController;
@@ -16,6 +17,7 @@ use App\Http\Controllers\Api\KelasSekolahController;
 use App\Http\Controllers\Api\MateriController;
 use App\Http\Controllers\Api\MobileChatController;
 use App\Http\Controllers\Api\MobileDeviceTokenController;
+use App\Http\Controllers\Api\MobileNotificationTestController;
 use App\Http\Controllers\Api\MobileServerFeaturesController;
 use App\Http\Controllers\Api\MobileWebBridgeController;
 use App\Http\Controllers\Api\OrtuMonitoringController;
@@ -53,6 +55,11 @@ Route::prefix('v1')->group(function () {
     Route::post('/presensi/scan-qr', [PresensiController::class, 'scanQr'])
         ->middleware(['throttle:qr-scan']);
 
+    // Face scan is authenticated and scoped again to the token subject in the
+    // controller; a descriptor must never identify another account.
+    Route::post('/presensi-wajah/scan', [FaceAttendanceController::class, 'scan'])
+        ->middleware(['auth:sanctum', 'throttle:face-scan']);
+
     // Public read-only Class endpoints to avoid 401 for listing/detail/statistics
     Route::get('/kelas', [KelasController::class, 'index']);
     Route::get('/kelas/stats', [KelasController::class, 'stats']);
@@ -73,6 +80,11 @@ Route::prefix('v1')->group(function () {
 
 // Protected routes
 Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
+    // Native face profile management; scan is also authenticated above.
+    Route::get('/presensi-wajah/profile', [FaceAttendanceController::class, 'profile']);
+    Route::post('/presensi-wajah/enroll', [FaceAttendanceController::class, 'enroll'])
+        ->middleware(['throttle:face-enroll']);
+
     // Authentication
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
@@ -266,10 +278,15 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     });
 
     // FCM device token. Token hanya boleh dikelola oleh pemilik sesi.
-    Route::post('/mobile/device-token', [MobileDeviceTokenController::class, 'store']);
-    Route::delete('/mobile/device-token', [MobileDeviceTokenController::class, 'destroy']);
+    Route::post('/mobile/device-token', [MobileDeviceTokenController::class, 'store'])
+        ->middleware('throttle:api');
+    Route::delete('/mobile/device-token', [MobileDeviceTokenController::class, 'destroy'])
+        ->middleware('throttle:api');
 
-    // Chat native mobile. Otorisasi kontak tetap dibatasi controller.
+    // Local-only FCM smoke test; controller rejects non-local environments.
+    Route::post('/mobile/notification-test', [MobileNotificationTestController::class, 'send'])
+        ->middleware('throttle:api');
+
     Route::middleware('abilities:mobile-chat')->group(function () {
         Route::get('/mobile/chat/contacts', [MobileChatController::class, 'contacts']);
         Route::get('/mobile/chat/messages', [MobileChatController::class, 'messages']);

@@ -105,9 +105,10 @@ class QuranReadingDocumentService
             'sheet' => $sheet,
             'siswa' => $sheet->siswa,
             'pamongNames' => $this->pamongNames($sheet->siswa),
-            'qrDataUri' => $this->qrDataUri(route('public.quran.scan.open', [
-                'code' => $this->scanner->publicCode($sheet, $plainToken),
-            ])),
+            // The 44-character public code needs substantially fewer modules than the legacy payload.
+            // It still carries the UUID and random token, which resolve through the same verification path.
+            'qrDataUri' => $this->qrDataUri($this->scanner->publicCode($sheet, $plainToken)),
+            'qrPayload' => $this->scanner->payload($sheet, $plainToken),
         ];
     }
 
@@ -174,7 +175,32 @@ class QuranReadingDocumentService
 
             return $this->pdfResponse($merger->Output('S'), $filename);
         } finally {
+            try {
+                // FPDI keeps readers open for supplied source files unless explicitly released.
+                if (isset($merger)) {
+                    $merger->cleanUp(true);
+                }
+            } finally {
+                unset($merger, $chunkFiles);
+                gc_collect_cycles();
+                $this->deleteJobDirectory($jobDirectory);
+            }
+        }
+    }
+
+    private function deleteJobDirectory(string $jobDirectory): void
+    {
+        // FPDI readers may release source handles shortly after cleanUp().
+        for ($attempt = 0; $attempt < 10; $attempt++) {
             File::deleteDirectory($jobDirectory);
+            clearstatcache(true, $jobDirectory);
+
+            if (! File::isDirectory($jobDirectory)) {
+                return;
+            }
+
+            gc_collect_cycles();
+            usleep(100_000);
         }
     }
 
@@ -255,9 +281,9 @@ class QuranReadingDocumentService
             ->writer(new PngWriter)
             ->data($payload)
             ->encoding(new Encoding('UTF-8'))
-            ->errorCorrectionLevel(ErrorCorrectionLevel::Quartile)
-            ->size(420)
-            ->margin(24)
+            ->errorCorrectionLevel(ErrorCorrectionLevel::High)
+            ->size(600)
+            ->margin(32)
             ->roundBlockSizeMode(RoundBlockSizeMode::Margin)
             ->build()
             ->getDataUri();

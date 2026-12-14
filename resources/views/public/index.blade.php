@@ -1,6 +1,6 @@
 @extends('layouts.public')
 
-@section('title', 'Beranda - ' . ($theme->app_name ?? 'PKG Presensi'))
+@section('title', 'PKG Panunggangan')
 
 @section('content')
 <!-- Hero Section -->
@@ -23,6 +23,12 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"></path>
                 </svg>
                 Scan Presensi Sekarang
+                </a>
+                <a href="{{ route('public.scanner', ['mode' => 'quran']) }}" class="inline-flex w-full items-center justify-center rounded-full border border-emerald-200 bg-emerald-500 px-6 py-3.5 text-base font-bold text-white shadow-2xl transition-all hover-lift hover:bg-emerald-600 dark:border-emerald-400/30 sm:w-auto sm:px-8 sm:py-4 sm:text-lg">
+                <svg class="mr-2 h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5.5A2.5 2.5 0 016.5 3H20v16.5a1.5 1.5 0 00-1.5-1.5H6.5A2.5 2.5 0 014 15.5v-10zM8 7h8m-8 4h6"/>
+                </svg>
+                Scan Bacaan Al-Qur'an
                 </a>
                 <a href="{{ route('laporan-penyaksian.create') }}" class="inline-flex w-full items-center justify-center rounded-full bg-emerald-500 px-6 py-3.5 text-base font-bold text-white shadow-2xl transition-all hover-lift hover:bg-emerald-600 sm:w-auto sm:px-8 sm:py-4 sm:text-lg">
                 <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">

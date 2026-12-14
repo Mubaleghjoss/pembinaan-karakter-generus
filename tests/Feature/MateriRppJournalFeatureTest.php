@@ -337,18 +337,12 @@ class MateriRppJournalFeatureTest extends TestCase
 
         $pamong = User::factory()->create(['role_id' => $role->id]);
 
-        // Default fallback permission (PamongPermission::FALLBACK_DEFAULT_MENU_PERMISSIONS)
-        // tidak lagi memuat 'rpp_journals', jadi akses jurnal harus diberikan
-        // eksplisit — tanpa menu 'materi' supaya skenario "tanpa akses materi penuh"
-        // tetap teruji.
-        PamongPermission::create([
+        // A teacher needs only the journal view grant; schedule assignment scopes submission.
+        PamongPermission::query()->create([
             'user_id' => $pamong->id,
-            'menu_permissions' => ['dashboard', 'rpp_journals'],
-            'crud_permissions' => ['rpp_journals' => ['view', 'create', 'edit']],
-            'is_excluded' => false,
+            'menu_permissions' => ['rpp_journals'],
+            'crud_permissions' => ['rpp_journals' => ['view']],
         ]);
-
-        $pamong->unsetRelation('pamongPermission');
 
         return $pamong;
     }
