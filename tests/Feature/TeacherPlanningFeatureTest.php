@@ -171,13 +171,14 @@ class TeacherPlanningFeatureTest extends TestCase
     public function test_confirmation_and_public_calendar_use_private_token_and_public_name(): void
     {
         $admin = $this->admin();
+        $scheduleMonth = now()->startOfMonth()->addMonth();
         $profile = TeacherProfile::create([
             ...$this->profileAttributes(),
             'name' => 'Ahmad Fulan Panunggangan',
             'public_name' => 'Ahmad',
         ]);
         $period = TeacherSchedulePeriod::create([
-            'month' => now()->startOfMonth()->toDateString(),
+            'month' => $scheduleMonth->toDateString(),
             'status' => 'published',
             'created_by' => $admin->id,
             'published_by' => $admin->id,
@@ -185,7 +186,7 @@ class TeacherPlanningFeatureTest extends TestCase
         ]);
         $session = TeacherScheduleSession::create([
             'period_id' => $period->id,
-            'session_date' => now()->addDays(5)->toDateString(),
+            'session_date' => $scheduleMonth->copy()->addDays(5)->toDateString(),
             'rombel' => 'smp',
             'start_time' => '20:00',
             'end_time' => '21:30',
@@ -200,7 +201,7 @@ class TeacherPlanningFeatureTest extends TestCase
         ] as $sessionData) {
             $additionalSession = TeacherScheduleSession::create([
                 'period_id' => $period->id,
-                'session_date' => now()->addDays(5)->toDateString(),
+                'session_date' => $scheduleMonth->copy()->addDays(5)->toDateString(),
                 'rombel' => $sessionData['rombel'],
                 'start_time' => '20:00',
                 'end_time' => '21:30',
@@ -229,8 +230,8 @@ class TeacherPlanningFeatureTest extends TestCase
         ]);
 
         $response = $this->getJson(route('public.calendar.events', [
-            'start' => now()->startOfMonth()->toDateString(),
-            'end' => now()->endOfMonth()->toDateString(),
+            'start' => $scheduleMonth->toDateString(),
+            'end' => $scheduleMonth->copy()->endOfMonth()->toDateString(),
         ]))->assertOk();
         $event = collect($response->json())->firstWhere('type', 'teacher_schedule');
 
@@ -394,7 +395,7 @@ class TeacherPlanningFeatureTest extends TestCase
         ]);
         $session = TeacherScheduleSession::create([
             'period_id' => $period->id,
-            'session_date' => now()->addDays(5)->toDateString(),
+            'session_date' => now()->startOfMonth()->addDays(5)->toDateString(),
             'rombel' => 'smp',
             'start_time' => '20:00',
             'end_time' => '21:30',
@@ -433,7 +434,7 @@ class TeacherPlanningFeatureTest extends TestCase
         $session = TeacherScheduleSession::create([
             'period_id' => $period->id,
             'template_id' => $template->id,
-            'session_date' => now()->addDays(5)->toDateString(),
+            'session_date' => now()->startOfMonth()->addDays(5)->toDateString(),
             'rombel' => 'smp',
             'start_time' => '20:00',
             'end_time' => '21:30',

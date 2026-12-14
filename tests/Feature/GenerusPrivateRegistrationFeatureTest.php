@@ -143,7 +143,7 @@ class GenerusPrivateRegistrationFeatureTest extends TestCase
         $this->assertDatabaseCount('generus_registrations', 0);
     }
 
-    public function test_existing_student_updates_shared_biodata_without_resetting_credentials_or_duplicates(): void
+    public function test_existing_student_updates_shared_biodata_and_syncs_credentials_to_nis_without_duplicates(): void
     {
         Storage::fake('local');
         [$invite, $code] = $this->invite();
@@ -161,24 +161,28 @@ class GenerusPrivateRegistrationFeatureTest extends TestCase
         ]));
 
         $response->assertRedirect();
+        // Sejak commit edb0670/edbfe54 ("Daftar ulang: tampilkan akun Generus & Ortu"),
+        // daftar ulang menyelaraskan password Generus & Orang Tua ke NIS agar keduanya
+        // pasti bisa login. Halaman hasil menampilkan judul "diperbarui" + catatan sinkron NIS.
         $this->get($response->headers->get('Location').'?account=created')
             ->assertOk()
-            ->assertDontSee('Password awal')
-            ->assertSee('Username dan password lama tetap sama');
+            ->assertSee('Biodata &amp; Surat Berhasil Diperbarui', false)
+            ->assertSee('telah diselaraskan ke');
         $this->assertSame($studentCount, Siswa::count());
         $this->assertDatabaseCount('generus_registrations', 1);
         $siswa->refresh();
         $this->assertSame('Angga Diperbarui', $siswa->nama);
         $this->assertSame('Orang Tua Diperbarui', $siswa->nama_wali);
-        $this->assertTrue(Hash::check('siswa-secret', $siswa->password));
-        $this->assertTrue(Hash::check('ortu-secret', $siswa->ortu_password));
+        $this->assertTrue(Hash::check($siswa->nis, $siswa->password));
+        $this->assertTrue(Hash::check($siswa->nis, $siswa->ortu_password));
         $this->assertSame(1, $invite->fresh()->used_count);
 
         $registration = GenerusRegistration::firstOrFail();
         $oldParentPath = $registration->parent_signature_path;
         Storage::disk('local')->assertExists($oldParentPath);
 
-        $this->verifyStudent($siswa, $this->selectionToken('Angga Diperbarui'));
+        // Setelah sinkronisasi, password Generus sudah menjadi NIS.
+        $this->verifyStudent($siswa, $this->selectionToken('Angga Diperbarui'), $siswa->nis);
         $this->post(route('public.generus-registration.short.store'), $this->payload([
             'registration_mode' => 'existing',
             'selected_student_token' => $this->selectionToken('Angga Diperbarui'),
@@ -280,13 +284,13 @@ class GenerusPrivateRegistrationFeatureTest extends TestCase
             ->json('data.0.selection_token');
     }
 
-    private function verifyStudent(Siswa $siswa, string $token): void
+    private function verifyStudent(Siswa $siswa, string $token, ?string $password = null): void
     {
         $this->postJson(route('public.generus-registration.short.verify'), [
             'selection_token' => $token,
             'login_type' => 'siswa',
             'username' => $siswa->nis,
-            'password' => 'siswa-secret',
+            'password' => $password ?? 'siswa-secret',
         ])->assertOk();
     }
 

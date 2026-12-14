@@ -127,13 +127,17 @@
     {{-- Jurnal RPP bila ada tugas --}}
     @if(isset($journalTasks) && $journalTasks->isNotEmpty())
     <div class="pkg-panel mb-4 p-4 sm:p-5">
-        <h2 class="text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-400">Jurnal Pertemuan</h2>
+        <h2 class="text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-400">Tugas Jurnal RPP</h2>
         <div class="mt-3 space-y-2">
             @foreach($journalTasks as $task)
-                <a href="{{ route('siswa.materi-rpp-journals.show', $task['reminder']->id ?? $task['reminder']) }}"
+                {{-- $journalTasks berisi model ScheduleReminder langsung
+                     (MateriRppJournalWorkflowService::studentTasks), bukan array
+                     dengan key 'reminder'. Mengakses $task['reminder'] membuat
+                     route kehilangan parameter dan dashboard 500. --}}
+                <a href="{{ route('siswa.materi-rpp-journals.show', $task) }}"
                    class="block rounded-xl border border-gray-200 p-3 transition hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
-                    <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ $task['title'] ?? 'Jurnal pertemuan' }}</p>
-                    <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-400">{{ $task['subtitle'] ?? 'Lengkapi jurnal pertemuan' }}</p>
+                    <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ $task->title ?? 'Jurnal pertemuan' }}</p>
+                    <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-400">{{ $task->sourceMateri->judul ?? 'Lengkapi jurnal pertemuan' }}</p>
                 </a>
             @endforeach
         </div>

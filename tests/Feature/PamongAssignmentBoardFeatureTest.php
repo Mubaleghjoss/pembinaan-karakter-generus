@@ -37,7 +37,7 @@ class PamongAssignmentBoardFeatureTest extends TestCase
             ->assertDontSee($alumni->nama);
     }
 
-    public function test_batch_update_moves_only_the_source_assignment_and_preserves_other_pamong(): void
+    public function test_batch_update_resolves_confirmed_conflict_and_preserves_history(): void
     {
         $admin = $this->user(User::ROLE_ADMIN, 'Administrator');
         $pamongA = $this->user(User::ROLE_TEACHER, 'Pamong A');
@@ -52,7 +52,8 @@ class PamongAssignmentBoardFeatureTest extends TestCase
             'version' => $version,
             'students' => [[
                 'siswa_id' => $student->id,
-                'pamong_ids' => [$pamongB->id, $pamongC->id],
+                'pamong_ids' => [$pamongB->id],
+                'expected_pamong_ids' => [$pamongA->id, $pamongC->id],
             ]],
         ]);
 
@@ -60,7 +61,7 @@ class PamongAssignmentBoardFeatureTest extends TestCase
             ->assertJsonPath('success', true)
             ->assertJsonPath('affected_students', 1)
             ->assertJsonPath('added', 1)
-            ->assertJsonPath('ended', 1);
+            ->assertJsonPath('ended', 2);
         $this->assertNotNull(PamongSiswa::query()
             ->where('pamong_id', $pamongA->id)
             ->where('siswa_id', $student->id)
@@ -77,7 +78,7 @@ class PamongAssignmentBoardFeatureTest extends TestCase
         $this->assertDatabaseHas('pamong_siswa', [
             'pamong_id' => $pamongC->id,
             'siswa_id' => $student->id,
-            'ended_at' => null,
+            'ended_by' => $admin->id,
         ]);
     }
 
@@ -125,8 +126,8 @@ class PamongAssignmentBoardFeatureTest extends TestCase
         $response = $this->actingAs($admin)->putJson(route('pamong.assignments.board'), [
             'version' => $version,
             'students' => [
-                ['siswa_id' => $firstStudent->id, 'pamong_ids' => [$targetPamong->id]],
-                ['siswa_id' => $secondStudent->id, 'pamong_ids' => [$targetPamong->id]],
+                ['siswa_id' => $firstStudent->id, 'pamong_ids' => [$targetPamong->id], 'expected_pamong_ids' => [$sourcePamong->id]],
+                ['siswa_id' => $secondStudent->id, 'pamong_ids' => [$targetPamong->id], 'expected_pamong_ids' => [$sourcePamong->id]],
             ],
         ]);
 

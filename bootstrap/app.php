@@ -8,7 +8,9 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Exceptions\MissingAbilityException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 // Set timezone to Indonesia (Asia/Jakarta) - UTC+7
@@ -43,6 +45,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'admin.only' => \App\Http\Middleware\EnsureAdminUser::class,
             'guru.profile' => \App\Http\Middleware\EnsureTeacherPortalAccess::class,
             'guru.password' => \App\Http\Middleware\EnsureTeacherPasswordChanged::class,
+            'abilities' => \Laravel\Sanctum\Http\Middleware\CheckAbilities::class,
+            'ability' => \Laravel\Sanctum\Http\Middleware\CheckForAnyAbility::class,
         ]);
 
         // Apply sanitize middleware to all API routes
@@ -67,6 +71,14 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions) {
         // Use respond() to handle all API exceptions in one place
         $exceptions->respond(function ($response, Throwable $e, Request $request) {
+            // Race or retired identity on a legacy writer: never expose SQL or bindings.
+            if ($e instanceof \Illuminate\Database\QueryException
+                && str_contains($e->errorInfo[2] ?? '', 'reserved student login')) {
+                $message = 'Identitas sudah digunakan atau dicadangkan.';
+                return $request->expectsJson() || $request->is('api/*')
+                    ? response()->json(['success' => false, 'message' => $message], 422)
+                    : back()->withErrors(['identity' => $message]);
+            }
             // Only handle API requests
             if (! $request->expectsJson() && ! $request->is('api/*')) {
                 return $response;
@@ -118,9 +130,27 @@ return Application::configure(basePath: dirname(__DIR__))
                 return response()->json([
                     'success' => false,
                     'error' => 'Forbidden',
-                    'message' => 'Akses ditolak',
+                    'message' => $e->getMessage() ?: 'Akses ditolak',
                     'code' => 'FORBIDDEN',
                 ], 403);
+            }
+
+            if ($e instanceof MissingAbilityException) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Forbidden',
+                    'message' => 'Token tidak memiliki akses chat mobile.',
+                    'code' => 'MISSING_ABILITY',
+                ], 403);
+            }
+
+            if ($e instanceof HttpExceptionInterface) {
+                return response()->json([
+                    'success' => false,
+                    'error' => $e->getMessage() ?: 'HTTP error',
+                    'message' => $e->getMessage() ?: 'Permintaan tidak dapat diproses',
+                    'code' => 'HTTP_ERROR',
+                ], $e->getStatusCode());
             }
 
             // Handle BusinessException

@@ -7,6 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ChatGroupMessage extends Model
 {
+    protected static function booted(): void
+    {
+        static::created(fn (self $message) => app(\App\Services\MobileNotificationService::class)->group($message));
+    }
+
     protected $fillable = [
         'chat_group_id',
         'sender_user_id',

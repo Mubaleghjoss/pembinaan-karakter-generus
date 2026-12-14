@@ -7,6 +7,7 @@ use App\Support\ParticipantProfileOptions;
 use App\Support\TargetGrade;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -147,7 +148,7 @@ class Siswa extends Authenticatable
     {
         // Generate token yang konsisten berdasarkan ID dan qr_secret_salt
         // Token tidak akan berubah kecuali qr_secret_salt berubah
-        $token = hash('sha256', $this->id . $this->qr_secret_salt . $this->nis);
+        $token = hash('sha256', $this->id . $this->qr_secret_salt . \App\Support\StudentLoginHistory::qrSeed($this));
 
         $this->update([
             'qr_token' => $token,
@@ -365,6 +366,12 @@ class Siswa extends Authenticatable
     public function pamongAssignmentHistory(): HasMany
     {
         return $this->hasMany(PamongSiswa::class);
+    }
+
+    public function activeKelompokBinaan(): BelongsToMany
+    {
+        return $this->belongsToMany(KelompokBinaan::class, 'kelompok_binaan_anggota', 'siswa_id', 'kelompok_binaan_id')
+            ->whereNull('kelompok_binaan.archived_at');
     }
 
     public function alumniReviewer(): BelongsTo

@@ -41,6 +41,9 @@ class MateriAnalyticsFeatureTest extends TestCase
             'nama' => 'Tanpa Level Admin',
             'nis' => 'NL-ADM',
             'tanggal_lahir' => '2020-01-01',
+            // factory default school_grade = SMP_7; harus dinolkan supaya siswa
+            // ini benar-benar 'tanpa level' bagi TargetGrade::resolveForSiswa().
+            'school_grade' => null,
             'kelas_id' => Kelas::factory(),
             'kelompok' => Siswa::KELOMPOK_PANUNGGANGAN_UTARA,
         ]);
@@ -87,6 +90,9 @@ class MateriAnalyticsFeatureTest extends TestCase
             'nama' => 'Tanpa Level Binaan',
             'nis' => 'NL-BIN',
             'tanggal_lahir' => '2020-01-01',
+            // factory default school_grade = SMP_7; harus dinolkan supaya siswa
+            // ini benar-benar 'tanpa level' bagi TargetGrade::resolveForSiswa().
+            'school_grade' => null,
             'kelas_id' => Kelas::factory(),
             'kelompok' => Siswa::KELOMPOK_PANUNGGANGAN_UTARA,
         ]);
@@ -94,6 +100,9 @@ class MateriAnalyticsFeatureTest extends TestCase
             'nama' => 'Tanpa Level Luar',
             'nis' => 'NL-LUAR',
             'tanggal_lahir' => '2020-01-01',
+            // factory default school_grade = SMP_7; harus dinolkan supaya siswa
+            // ini benar-benar 'tanpa level' bagi TargetGrade::resolveForSiswa().
+            'school_grade' => null,
             'kelas_id' => Kelas::factory(),
             'kelompok' => Siswa::KELOMPOK_PANUNGGANGAN_UTARA,
         ]);
@@ -288,8 +297,12 @@ class MateriAnalyticsFeatureTest extends TestCase
             default => '2014-06-30',
         };
 
+        // school_grade wajib eksplisit: TargetGrade::resolveForSiswa()
+        // memprioritaskan school_grade di atas tanggal lahir, dan default
+        // factory selalu SMP_7 sehingga tanggal lahir saja tidak cukup.
         return Siswa::factory()->create([
             'tanggal_lahir' => $birthDate,
+            'school_grade' => $grade,
             'kelas_id' => Kelas::factory(),
             'kelompok' => Siswa::KELOMPOK_PANUNGGANGAN_UTARA,
         ]);

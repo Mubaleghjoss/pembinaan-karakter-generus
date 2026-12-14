@@ -178,7 +178,8 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                             && ! request()->routeIs('tugas-pkg.verification');
                         $gamificationGroupVisible = auth()->user()->canAccessGamificationAdmin();
                         $gamificationGroupActive = request()->routeIs('admin.gamification.*')
-                            || request()->routeIs('admin.rpg.*');
+                            || request()->routeIs('admin.rpg.*')
+                            || request()->routeIs('admin.doa.*');
                         $adminToolsGroupVisible = auth()->user()->isAdmin()
                             || auth()->user()->hasPamongMenuAccess('teacher_scheduling')
                             || auth()->user()->hasPamongMenuAccess('export');
@@ -445,6 +446,11 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                         <span>{{ auth()->user()->isAdmin() ? 'Admin' : 'Operasional' }}</span>
                     </div>
                     
+                    @if(auth()->user()->isAdmin())
+                    <a href="{{ route('admin.announcements.index') }}" class="nav-item flex items-center px-3 py-2 text-sm font-medium rounded-lg">
+                        <span class="nav-text">Pengumuman Aplikasi</span>
+                    </a>
+                    @endif
                     @if($gamificationGroupVisible)
                     <div x-data="{ open: {{ $gamificationGroupActive ? 'true' : 'false' }} }" class="space-y-1">
                         <button type="button" @click="open = !open" class="nav-item {{ $gamificationGroupActive ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700' }} flex w-full items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors">
@@ -477,6 +483,8 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                             <a href="{{ route('admin.boss.index') }}" class="nav-item @if(request()->routeIs('admin.boss.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Boss Online</span>
                             </a>
+
+                            <a href="{{ route('admin.doa.index') }}" class="nav-item @if(request()->routeIs('admin.doa.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors"><span class="nav-text">Bank Doa</span></a>
                             <a href="{{ route('admin.karakter-luhur.index') }}" class="nav-item @if(request()->routeIs('admin.karakter-luhur.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Bank 29 Karakter</span>
                             </a>

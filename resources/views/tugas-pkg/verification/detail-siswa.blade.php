@@ -445,6 +445,7 @@
                                         @endif
                                     </td>
                                     <td class="pkg-mobile-actions px-4 py-4 text-center" data-label="Aksi">
+                                        @if(auth()->user()->isAdmin())
                                         <form action="{{ route('tugas-pkg.verification.restore', $trashed->id) }}" method="POST"
                                               data-confirm="Pulihkan data ini? {{ $trashed->isVerified() ? 'Poin akan dikembalikan ke siswa.' : '' }}"
                                               data-confirm-title="Pulihkan data karakter"
@@ -455,6 +456,7 @@
                                                 Pulihkan
                                             </button>
                                         </form>
+                                        @endif
                                     </td>
                                 </tr>
                                 @endforeach

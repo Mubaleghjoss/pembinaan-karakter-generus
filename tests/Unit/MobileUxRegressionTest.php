@@ -204,6 +204,10 @@ class MobileUxRegressionTest extends TestCase
                 || str_contains($relativePath, '/pdf/')
                 || str_contains($relativePath, 'export-pdf.blade.php')
                 || str_contains($source, 'pkg-mobile-table')
+                // Pasangan .pkg-cards-mobile / .pkg-table-desktop adalah alternatif
+                // mobile resmi (didefinisikan di resources/css/app.css): kartu tampil
+                // di bawah 768px, tabel hanya dari 768px ke atas.
+                || (str_contains($source, 'pkg-cards-mobile') && str_contains($source, 'pkg-table-desktop'))
                 || (str_contains($source, 'lg:hidden') && str_contains($source, 'lg:block'))) {
                 continue;
             }

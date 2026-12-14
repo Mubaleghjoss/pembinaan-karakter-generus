@@ -675,9 +675,13 @@ Route::middleware('auth')->group(function () {
     Route::delete('/kelas/{kela}', [KelasController::class, 'destroy'])->name('kelas.destroy');
     Route::post('/kelas/{kela}/toggle-status', [KelasController::class, 'toggleStatus'])->name('kelas.toggle-status');
 
-    // QR Code management (admin only)
-    Route::get('/qr/generate', [SiswaController::class, 'qrGenerate'])->name('qr.generate');
-    Route::post('/qr/generate', [SiswaController::class, 'qrGeneratePost'])->name('qr.generate.post');
+    Route::middleware(\App\Http\Middleware\RequireActiveOperationalAdmin::class)->group(function () {
+        Route::get('/mobile/admin/operations/{operation}', \App\Http\Controllers\MobileAdminOperationController::class)
+            ->name('mobile.admin.operation');
+        // Bulk generation accesses all active students, not only a pamong's students.
+        Route::get('/qr/generate', [SiswaController::class, 'qrGenerate'])->name('qr.generate');
+        Route::post('/qr/generate', [SiswaController::class, 'qrGeneratePost'])->name('qr.generate.post');
+    });
     Route::get('/qr/scan', [SiswaController::class, 'qrScan'])->name('qr.scan');
     // Note: POST /qr/scan is now a public route (see above)
 
@@ -744,6 +748,10 @@ Route::middleware('auth')->group(function () {
         'berita' => 'berita',
     ]);
     Route::get('/berita/{berita}/download', [BeritaController::class, 'downloadPdf'])->name('berita.download');
+
+    // Bank doa hanya dikelola admin; API baca tetap tersedia untuk siswa.
+    Route::resource('admin/doa', \App\Http\Controllers\DoaController::class)
+        ->parameters(['doa' => 'doa'])->names('admin.doa')->middleware('admin.only');
 
     // Materi Management
     Route::get('/presentasi', [PresentationController::class, 'index'])->name('presentations.index');
@@ -954,6 +962,8 @@ Route::middleware('auth')->group(function () {
         ->middleware('pamong.permission:group_chat,view')
         ->name('pamong.chat.groups.update');
 
+    Route::middleware('auth:web')->name('admin.announcements.')->group(__DIR__.'/announcements.php');
+
     // Admin Broadcast
     Route::get('/admin-broadcast', [AdminBroadcastController::class, 'index'])->name('admin.broadcast.index');
     Route::post('/admin-broadcast/siswa', [AdminBroadcastController::class, 'sendToSiswa'])->name('admin.broadcast.siswa');
@@ -1042,7 +1052,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/calendar/export', [CalendarController::class, 'adminExport'])->name('calendar.export');
 
     // Schedule Reminder (Jadwal Pengingat untuk Kalender)
-    Route::resource('schedule-reminder', ScheduleReminderController::class);
+    Route::resource('schedule-reminder', ScheduleReminderController::class)->except('show');
     Route::patch('/schedule-reminder/{scheduleReminder}/toggle', [ScheduleReminderController::class, 'toggle'])->name('schedule-reminder.toggle');
     Route::get('/schedule-reminder-events', [ScheduleReminderController::class, 'getEvents'])->name('schedule-reminder.events');
 

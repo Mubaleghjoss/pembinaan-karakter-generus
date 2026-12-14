@@ -7,12 +7,16 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
 
 class AuthController extends Controller
 {
+    private const MANUAL_ATTENDANCE_BINAAN = 'mobile:manual_attendance:create:binaan';
+
+    private const MANUAL_ATTENDANCE_ALL_STUDENTS = 'mobile:manual_attendance:create:all_students';
     /**
      * Login user and create token
      */
@@ -42,9 +46,15 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $user = User::where('username', $request->username)
+        return DB::transaction(fn () => $this->loginLocked($request, $key), 3);
+    }
+
+    private function loginLocked(Request $request, string $key): JsonResponse
+    {
+        $matches = User::where('username', $request->username)
             ->orWhere('email', $request->username)
-            ->first();
+            ->orderBy('id')->limit(2)->lockForUpdate()->get();
+        $user = $matches->count() === 1 ? $matches->first() : null;
 
         if (! $user || ! Hash::check($request->password, $user->password)) {
             RateLimiter::hit($key, 300); // 5 minutes lockout
@@ -88,7 +98,7 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email' => $user->email,
                 'role' => $user->role->name ?? null,
-                'permissions' => $user->getAllPermissions(),
+                'permissions' => $this->mobilePermissions($user),
             ],
             'token' => $token,
             'expires_at' => Carbon::now()->addDays(7)->toISOString(),
@@ -100,7 +110,7 @@ class AuthController extends Controller
      */
     public function logout(Request $request): JsonResponse
     {
-        $request->user()->currentAccessToken()->delete();
+        \App\Services\MobileAccount::logout($request);
 
         return response()->json([
             'message' => 'Successfully logged out',
@@ -113,6 +123,7 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         $user = $request->user();
+        abort_unless($user instanceof User, 403);
 
         return response()->json([
             'user' => [
@@ -121,10 +132,27 @@ class AuthController extends Controller
                 'email' => $user->email,
                 'phone' => $user->phone,
                 'role' => $user->role->name ?? null,
-                'permissions' => $user->getAllPermissions(),
+                'permissions' => $this->mobilePermissions($user),
                 'last_login_at' => $user->last_login_at,
             ],
         ]);
+    }
+
+    private function mobilePermissions(User $user): array
+    {
+        // Reserved capability markers are derived, never trusted from stored role permissions.
+        $permissions = array_values(array_diff($user->getAllPermissions(), [
+            self::MANUAL_ATTENDANCE_BINAAN,
+            self::MANUAL_ATTENDANCE_ALL_STUDENTS,
+        ]));
+
+        if ($user->canCreateApiManualAttendance()) {
+            $permissions[] = $user->canAccessAllManualAttendanceStudents()
+                ? self::MANUAL_ATTENDANCE_ALL_STUDENTS
+                : self::MANUAL_ATTENDANCE_BINAAN;
+        }
+
+        return $permissions;
     }
 
     /**
@@ -132,10 +160,17 @@ class AuthController extends Controller
      */
     public function refresh(Request $request): JsonResponse
     {
-        $user = $request->user();
+        return DB::transaction(fn () => $this->refreshLocked($request), 3);
+    }
 
-        // Revoke current token
-        $request->user()->currentAccessToken()->delete();
+    private function refreshLocked(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 403);
+        $user = User::query()->lockForUpdate()->findOrFail($actor->getKey());
+        abort_unless($user->isActive(), 403);
+        $tokenId = $actor->currentAccessToken()->id ?? null;
+        abort_unless($tokenId !== null && $user->tokens()->whereKey($tokenId)->delete() === 1, 401);
 
         // Create new token
         $token = $user->createToken('auth-token', ['*'], Carbon::now()->addDays(7))->plainTextToken;
@@ -164,8 +199,14 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $user = $request->user();
+        return DB::transaction(fn () => $this->changeLocked($request), 3);
+    }
 
+    private function changeLocked(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 403);
+        $user = User::query()->lockForUpdate()->findOrFail($actor->getKey());
         if (! Hash::check($request->current_password, $user->password)) {
             return response()->json([
                 'error' => 'Current password is incorrect',

@@ -3,12 +3,18 @@
 namespace App\Http\Controllers;
 
 use App\Models\Karakter;
+use App\Models\Kelas;
+use App\Models\PamongActivityLog;
+use App\Models\PointTransaction;
+use App\Models\Siswa;
 use App\Models\SiswaKarakterChecklist;
 use App\Services\GamificationService;
+use App\Services\KelompokBinaanReview;
 use App\Services\TaskProofAudioService;
 use App\Services\TaskProofImageService;
 use App\Services\TaskPwaNotificationService;
 use App\Support\InvalidKarakterChecklistCleaner;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -18,8 +24,7 @@ class SiswaKarakterController extends Controller
     public function __construct(
         protected TaskProofImageService $taskProofImageService,
         protected TaskProofAudioService $taskProofAudioService
-    ) {
-    }
+    ) {}
 
     /**
      * Display a listing of karakter for siswa to check.
@@ -28,18 +33,22 @@ class SiswaKarakterController extends Controller
     {
         $siswa = Auth::guard('siswa')->user();
         Karakter::deactivateExpiredTasks();
-        
+
         // Selected date (default: today, max 7 days back)
         $selectedDate = $request->get('date', now()->toDateString());
         $minDate = now()->subDays(6)->toDateString();
         $maxDate = now()->toDateString();
-        
+
         // Clamp selectedDate within allowed range
-        if ($selectedDate > $maxDate) $selectedDate = $maxDate;
-        if ($selectedDate < $minDate) $selectedDate = $minDate;
+        if ($selectedDate > $maxDate) {
+            $selectedDate = $maxDate;
+        }
+        if ($selectedDate < $minDate) {
+            $selectedDate = $minDate;
+        }
 
         app(InvalidKarakterChecklistCleaner::class)->cleanupForSiswa($siswa->id);
-        
+
         // Get active karakter available for the selected date.
         $karakterList = Karakter::active()
             ->availableOn($selectedDate)
@@ -50,7 +59,7 @@ class SiswaKarakterController extends Controller
         $taskTotalsByCategory = $karakterList
             ->groupBy('kategori')
             ->map(fn ($tasks) => $tasks->count());
-        
+
         // Get siswa's checked karakter for the SELECTED DATE
         $checkedKarakter = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->whereDate('checked_at', $selectedDate)
@@ -79,7 +88,7 @@ class SiswaKarakterController extends Controller
             ->groupBy('karakter.kategori')
             ->get()
             ->keyBy('kategori');
-        
+
         // Get UNVERIFIED tasks from previous days (still pending verification)
         $pendingVerification = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->whereDate('checked_at', '<', now()->toDateString())
@@ -112,9 +121,9 @@ class SiswaKarakterController extends Controller
                 'is_selected' => $d->toDateString() === $selectedDate,
             ];
         }
-        
+
         return view('siswa.tugas-pkg.index', compact(
-            'karakterList', 'checkedKarakter', 'grouped', 'categoryProgress', 
+            'karakterList', 'checkedKarakter', 'grouped', 'categoryProgress',
             'pendingVerification', 'selectedDate', 'dateList'
         ));
     }
@@ -145,12 +154,12 @@ class SiswaKarakterController extends Controller
             'proof_voice_note.max' => 'Voice note terlalu besar untuk dikirim langsung. Rekam ulang dengan durasi lebih singkat atau gunakan tombol rekam langsung di perangkat.',
             'proof_voice_note.mimes' => 'Voice note hanya mendukung format MP3, WAV, OGG, M4A, AAC, WEBM, atau MP4 audio.',
         ]);
-        
+
         // Determine the target date (default: today, max 7 days back)
         $forDate = $request->input('for_date', now()->toDateString());
         $minDate = now()->subDays(6)->toDateString();
         $maxDate = now()->toDateString();
-        
+
         // Validate date range
         if ($forDate > $maxDate || $forDate < $minDate) {
             return redirect()->route('siswa.tugas-pkg.index', ['date' => now()->toDateString()])
@@ -159,7 +168,7 @@ class SiswaKarakterController extends Controller
 
         if (! $karakter->isAvailableOn($forDate)) {
             return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
-                ->with('error', 'Tanggal yang dipilih berada di luar periode tugas' . ($karakter->formatted_period ? ': ' . $karakter->formatted_period : '.'));
+                ->with('error', 'Tanggal yang dipilih berada di luar periode tugas'.($karakter->formatted_period ? ': '.$karakter->formatted_period : '.'));
         }
 
         // Block expired tasks
@@ -169,19 +178,19 @@ class SiswaKarakterController extends Controller
         }
 
         // Block tasks that haven't started yet
-        if (!$karakter->isAvailable()) {
+        if (! $karakter->isAvailable()) {
             return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
                 ->with('error', 'Tugas ini belum tersedia.');
         }
-        
+
         // Check if already checked on the target date
         $existingCheck = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->where('karakter_id', $karakter->id)
             ->whereDate('checked_at', $forDate)
             ->first();
-        
+
         if ($existingCheck) {
-            if (!$existingCheck->isVerified()) {
+            if (! $existingCheck->isVerified()) {
                 return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
                     ->with('success', $siswa->isGraduated()
                         ? 'Tugas ini sudah tercatat dan sedang menunggu verifikasi Admin.'
@@ -192,13 +201,13 @@ class SiswaKarakterController extends Controller
                 ->with('error', 'Tugas yang sudah diverifikasi tidak dapat dibatalkan.');
         } else {
             // Create new check with the target date (use date + current time)
-            $checkedAt = \Carbon\Carbon::parse($forDate)->setTimeFrom(now());
-            
+            $checkedAt = Carbon::parse($forDate)->setTimeFrom(now());
+
             // Parse click_history if provided
             $clickHistory = null;
             if ($request->filled('click_history')) {
-                $clickHistory = is_string($request->input('click_history')) 
-                    ? json_decode($request->input('click_history'), true) 
+                $clickHistory = is_string($request->input('click_history'))
+                    ? json_decode($request->input('click_history'), true)
                     : $request->input('click_history');
             }
 
@@ -225,8 +234,8 @@ class SiswaKarakterController extends Controller
                 );
             }
 
-            $photoUploaded = $karakter->allows_photo_proof && !empty($proofData['path']);
-            $voiceUploaded = $karakter->allows_voice_note_proof && !empty($voiceNoteData['path']);
+            $photoUploaded = $karakter->allows_photo_proof && ! empty($proofData['path']);
+            $voiceUploaded = $karakter->allows_voice_note_proof && ! empty($voiceNoteData['path']);
 
             if (($karakter->proof_requirement ?? 'optional') === 'required_any' && ! $photoUploaded && ! $voiceUploaded) {
                 return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
@@ -243,7 +252,7 @@ class SiswaKarakterController extends Controller
 
             if ($voiceUploaded && $maxVoiceSeconds > 0 && $voiceDuration && $voiceDuration > $maxVoiceSeconds) {
                 return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
-                    ->with('error', 'Durasi voice note melebihi batas tugas ini, maksimal ' . $maxVoiceSeconds . ' detik.');
+                    ->with('error', 'Durasi voice note melebihi batas tugas ini, maksimal '.$maxVoiceSeconds.' detik.');
             }
 
             $checklist = SiswaKarakterChecklist::create([
@@ -262,19 +271,19 @@ class SiswaKarakterController extends Controller
             ]);
 
             app(TaskPwaNotificationService::class)->notifyPamongAboutSubmission($checklist);
-            
-            $dateLabel = $forDate === now()->toDateString() ? 'hari ini' : \Carbon\Carbon::parse($forDate)->translatedFormat('d M Y');
-            $photoBonus = ($karakter->allows_photo_proof && !empty($proofData['path']))
+
+            $dateLabel = $forDate === now()->toDateString() ? 'hari ini' : Carbon::parse($forDate)->translatedFormat('d M Y');
+            $photoBonus = ($karakter->allows_photo_proof && ! empty($proofData['path']))
                 ? (int) ($karakter->photo_proof_bonus_points ?? 0)
                 : 0;
-            $voiceBonus = ($karakter->allows_voice_note_proof && !empty($voiceNoteData['path']))
+            $voiceBonus = ($karakter->allows_voice_note_proof && ! empty($voiceNoteData['path']))
                 ? (int) ($karakter->voice_note_bonus_points ?? 0)
                 : 0;
             $proofBonus = $photoBonus + $voiceBonus;
-            $pointMessage = "(+" . $karakter->poin . ' poin setelah verifikasi)';
+            $pointMessage = '(+'.$karakter->poin.' poin setelah verifikasi)';
 
             if ($proofBonus > 0) {
-                $pointMessage = "(+" . $karakter->poin . ' poin + bonus bukti +' . $proofBonus . ' poin setelah verifikasi)';
+                $pointMessage = '(+'.$karakter->poin.' poin + bonus bukti +'.$proofBonus.' poin setelah verifikasi)';
             }
 
             return redirect()->route('siswa.tugas-pkg.index', ['date' => $forDate])
@@ -289,17 +298,17 @@ class SiswaKarakterController extends Controller
     public function history()
     {
         $siswa = Auth::guard('siswa')->user();
-        
+
         $history = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->with(['karakter', 'verifier'])
             ->orderBy('checked_at', 'desc')
             ->paginate(20);
-        
+
         // Group by month for better display
-        $historyByMonth = $history->getCollection()->groupBy(function($item) {
+        $historyByMonth = $history->getCollection()->groupBy(function ($item) {
             return $item->checked_at->format('Y-m');
         });
-        
+
         return view('siswa.tugas-pkg.history', compact('history', 'historyByMonth'));
     }
 
@@ -310,18 +319,14 @@ class SiswaKarakterController extends Controller
     public function verificationIndex(Request $request)
     {
         $user = Auth::user();
-        $assignedSiswaIds = null;
-        
+        abort_unless(KelompokBinaanReview::allows($user), 403);
+
         // Build query for both TracerKarakter and SiswaKarakterChecklist
         $query = SiswaKarakterChecklist::with(['siswa', 'karakter', 'verifier'])
             ->orderBy('checked_at', 'desc');
-        
-        // Filter by pamong access (if teacher role)
-        if ($user->isTeacher()) {
-            $assignedSiswaIds = $user->getAssignedSiswaIds();
-            $query->whereIn('siswa_id', $assignedSiswaIds);
-        }
-        
+
+        KelompokBinaanReview::scope($query, $user);
+
         // Filter by verification status (default to 'unverified' to show pending tasks first)
         $status = $request->input('status', 'unverified');
         if ($status === 'verified') {
@@ -330,12 +335,12 @@ class SiswaKarakterController extends Controller
             $query->unverified();
         }
         // status === 'all' or empty string = no filter (show all)
-        
+
         // Filter by siswa
         if ($request->has('siswa_id') && $request->siswa_id) {
             $query->where('siswa_id', $request->siswa_id);
         }
-        
+
         // Filter by karakter
         if ($request->has('karakter_id') && $request->karakter_id) {
             $query->where('karakter_id', $request->karakter_id);
@@ -374,14 +379,14 @@ class SiswaKarakterController extends Controller
                         ->whereColumn('siswa_karakter_checklist.voice_note_duration_seconds', '>', 'karakter.voice_note_max_seconds');
                 });
         }
-        
+
         // Filter by kelas
         if ($request->has('kelas_id') && $request->kelas_id) {
-            $query->whereHas('siswa', function($q) use ($request) {
+            $query->whereHas('siswa', function ($q) use ($request) {
                 $q->where('kelas_id', $request->kelas_id);
             });
         }
-        
+
         // Filter by date range
         if ($request->has('date_from') && $request->date_from) {
             $query->whereDate('checked_at', '>=', $request->date_from);
@@ -389,13 +394,10 @@ class SiswaKarakterController extends Controller
         if ($request->has('date_to') && $request->date_to) {
             $query->whereDate('checked_at', '<=', $request->date_to);
         }
-        
+
         $checklists = $query->paginate(20);
-        
-        $statsQuery = SiswaKarakterChecklist::query();
-        if ($user->isTeacher()) {
-            $statsQuery->whereIn('siswa_id', $assignedSiswaIds ?? []);
-        }
+
+        $statsQuery = KelompokBinaanReview::scope(SiswaKarakterChecklist::query(), $user);
 
         $statsSummary = $statsQuery
             ->selectRaw('COUNT(*) as total')
@@ -408,60 +410,54 @@ class SiswaKarakterController extends Controller
             'verified' => (int) ($statsSummary->verified ?? 0),
             'unverified' => (int) ($statsSummary->unverified ?? 0),
         ];
-        
+
         // Get filter options
-        $kelasOptions = \App\Models\Kelas::where('is_active', true)->orderBy('nama')->get();
-        $siswaOptions = $user->isTeacher() 
-            ? \App\Models\Siswa::whereIn('id', $assignedSiswaIds ?? [])->orderBy('nama')->get()
-            : \App\Models\Siswa::active()->orderBy('nama')->get();
-        
+        $kelasOptions = Kelas::where('is_active', true)->orderBy('nama')->get();
+        $siswaOptions = $user->isTeacher()
+            ? KelompokBinaanReview::scope(Siswa::query(), $user, 'siswa.id')->orderBy('nama')->get()
+            : Siswa::active()->orderBy('nama')->get();
+
         return view('tugas-pkg.verification.index', compact('checklists', 'stats', 'kelasOptions', 'siswaOptions'));
     }
 
     /**
      * Show form to add karakter check for a student (pamong adds for siswa).
      */
-    public function checkKarakter(\App\Models\Siswa $siswa)
+    public function checkKarakter(Siswa $siswa)
     {
         $user = Auth::user();
-        
-        // Verify pamong access control
-        if ($user->isTeacher() && !$user->isAssignedTo($siswa)) {
-            abort(403, 'Anda tidak memiliki akses ke siswa ini.');
-        }
-        
+
+        abort_unless(KelompokBinaanReview::canReview($user, $siswa->id), 403, 'Anda tidak memiliki akses ke siswa ini.');
+
         // Get active karakter available today.
         $karakterList = Karakter::active()
             ->availableOn(today())
             ->get();
-        
+
         // Get today's checked karakter for this student
         $todayChecked = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->whereDate('checked_at', today())
             ->pluck('karakter_id')
             ->toArray();
-        
+
         return view('tugas-pkg.verification.check', compact('siswa', 'karakterList', 'todayChecked'));
     }
 
     /**
      * Store karakter check (pamong adds for siswa with auto-verification).
      */
-    public function storeCheck(Request $request, \App\Models\Siswa $siswa)
+    public function storeCheck(Request $request, Siswa $siswa)
     {
         $user = Auth::user();
-        
-        // Verify pamong access control
-        if ($user->isTeacher() && !$user->isAssignedTo($siswa)) {
-            abort(403, 'Anda tidak memiliki akses ke siswa ini.');
-        }
-        
+
+        abort_unless(KelompokBinaanReview::canReview($user, $siswa->id), 403, 'Anda tidak memiliki akses ke siswa ini.');
+
         $request->validate([
             'karakter_ids' => 'required|array|min:1',
             'karakter_ids.*' => 'exists:karakter,id',
             'notes' => 'nullable|string|max:1000',
         ]);
-        
+
         $checkedAt = now();
         $availableKarakter = Karakter::active()
             ->availableOn($checkedAt)
@@ -474,7 +470,7 @@ class SiswaKarakterController extends Controller
         if (! empty($invalidKarakterIds)) {
             return back()->with('error', 'Ada tugas yang berada di luar periode aktif, sehingga tidak bisa dicatat.');
         }
-        
+
         foreach ($request->karakter_ids as $karakterId) {
             // Create with auto-verification since pamong is adding it
             SiswaKarakterChecklist::create([
@@ -486,9 +482,9 @@ class SiswaKarakterController extends Controller
                 'notes' => $request->notes,
             ]);
         }
-        
+
         return redirect()->route('tugas-pkg.verification')
-            ->with('success', 'Karakter berhasil dicatat dan diverifikasi untuk ' . $siswa->nama);
+            ->with('success', 'Karakter berhasil dicatat dan diverifikasi untuk '.$siswa->nama);
     }
 
     /**
@@ -496,10 +492,19 @@ class SiswaKarakterController extends Controller
      */
     public function verify(Request $request, SiswaKarakterChecklist $checklist)
     {
+        return $this->withLockedReview($checklist, function (SiswaKarakterChecklist $locked) use ($request) {
+            abort_if($locked->isVerified(), 409, 'Tugas ini sudah diverifikasi.');
+
+            return $this->verifyLocked($request, $locked);
+        });
+    }
+
+    private function verifyLocked(Request $request, SiswaKarakterChecklist $checklist)
+    {
         $request->validate([
             'notes' => 'nullable|string|max:500',
         ]);
-        
+
         $checklist->update([
             'verified_by' => Auth::id(),
             'verified_at' => now(),
@@ -517,7 +522,7 @@ class SiswaKarakterController extends Controller
                 $siswaPoint->addPoints(
                     $pointBreakdown['total'],
                     'character',
-                    'Verifikasi tugas PKG: ' . $karakter->nama . ' (+' . $pointBreakdown['total'] . ' poin' . ($pointBreakdown['proof_bonus'] > 0 ? ', termasuk bonus bukti +' . $pointBreakdown['proof_bonus'] : '') . ')',
+                    'Verifikasi tugas PKG: '.$karakter->nama.' (+'.$pointBreakdown['total'].' poin'.($pointBreakdown['proof_bonus'] > 0 ? ', termasuk bonus bukti +'.$pointBreakdown['proof_bonus'] : '').')',
                     $checklist,
                     $this->buildChecklistPointMetadata($checklist)
                 );
@@ -529,30 +534,40 @@ class SiswaKarakterController extends Controller
                 $gamificationService->checkBadgeEligibility($siswa);
             } catch (\Exception $e) {
                 // Don't fail verification if gamification fails
-                \Log::warning('Gamification error on verify: ' . $e->getMessage());
+                \Log::warning('Gamification error on verify: '.$e->getMessage());
             }
         }
 
         // Log activity for pamong
-    $user = Auth::user();
-    if ($user && $user->usesPamongPermissionSystem()) {
-        \App\Models\PamongActivityLog::log(
-            userId: $user->id,
-            action: 'verify',
-            description: 'Memverifikasi tugas PKG: ' . ($karakter->nama ?? 'karakter') . ' untuk siswa ' . ($siswa->nama ?? ''),
-            module: 'tracer_karakter',
-            metadata: ['checklist_id' => $checklist->id, 'siswa_id' => $siswa->id ?? null, 'karakter' => $karakter->nama ?? null],
-            ipAddress: $request->ip()
-        );
-    }
-    
-    return redirect()->route('tugas-pkg.verification', ['tab' => 'verification'])->with('success', 'Tugas berhasil diverifikasi. +' . $this->getChecklistAwardedPoints($checklist) . ' poin diberikan. Bukti unggahan tetap disimpan.');
+        $user = Auth::user();
+        if ($user && $user->usesPamongPermissionSystem()) {
+            PamongActivityLog::log(
+                userId: $user->id,
+                action: 'verify',
+                description: 'Memverifikasi tugas PKG: '.($karakter->nama ?? 'karakter').' untuk siswa '.($siswa->nama ?? ''),
+                module: 'tracer_karakter',
+                metadata: ['checklist_id' => $checklist->id, 'siswa_id' => $siswa->id ?? null, 'karakter' => $karakter->nama ?? null],
+                ipAddress: $request->ip()
+            );
+        }
+
+        return redirect()->route('tugas-pkg.verification', ['tab' => 'verification'])->with('success', 'Tugas berhasil diverifikasi. +'.$this->getChecklistAwardedPoints($checklist).' poin diberikan. Bukti unggahan tetap disimpan.');
     }
 
     /**
      * Unverify a karakter checklist — reverse the awarded points.
      */
     public function unverify(Request $request, SiswaKarakterChecklist $checklist)
+    {
+        return $this->withLockedReview($checklist, function (SiswaKarakterChecklist $locked) use ($request) {
+            abort_unless($locked->isVerified(), 409, 'Tugas ini belum diverifikasi.');
+            abort_unless(KelompokBinaanReview::canUndo(Auth::user(), $locked), 403);
+
+            return $this->unverifyLocked($request, $locked);
+        });
+    }
+
+    private function unverifyLocked(Request $request, SiswaKarakterChecklist $checklist)
     {
         $request->validate([
             'reason' => 'required|string|min:5|max:500',
@@ -574,12 +589,12 @@ class SiswaKarakterController extends Controller
                     $siswaPoint->addPoints(
                         -$pointsToReverse,
                         'character',
-                        'Batal verifikasi: ' . $karakter->nama . ' (-' . $pointsToReverse . ' poin). Alasan: ' . $reason . ' (oleh ' . $actor . ')',
+                        'Batal verifikasi: '.$karakter->nama.' (-'.$pointsToReverse.' poin). Alasan: '.$reason.' (oleh '.$actor.')',
                         $checklist,
                         $this->buildChecklistPointMetadata($checklist)
                     );
                 } catch (\Exception $e) {
-                    \Log::warning('Gamification error on unverify: ' . $e->getMessage());
+                    \Log::warning('Gamification error on unverify: '.$e->getMessage());
                 }
             }
         }
@@ -589,28 +604,45 @@ class SiswaKarakterController extends Controller
             'verified_at' => null,
             'notes' => null,
         ]);
-        $checklist->clearStoredEvidenceFiles();
-        
+
         // Log activity for pamong
-    $user = Auth::user();
-    if ($user && $user->usesPamongPermissionSystem()) {
-        \App\Models\PamongActivityLog::log(
-            userId: $user->id,
-            action: 'verify',
-            description: 'Membatalkan verifikasi tugas PKG: ' . ($checklist->karakter->nama ?? 'karakter') . '. Alasan: ' . $reason,
-            module: 'tracer_karakter',
-            metadata: ['checklist_id' => $checklist->id, 'reason' => $reason],
-            ipAddress: $request->ip()
-        );
-    }
-    
-    return redirect()->route('tugas-pkg.verification', ['tab' => 'verification'])->with('success', 'Verifikasi ditolak dan poin dikurangi. Bukti unggahan sudah dibersihkan.');
+        $user = Auth::user();
+        if ($user && $user->usesPamongPermissionSystem()) {
+            PamongActivityLog::log(
+                userId: $user->id,
+                action: 'verify',
+                description: 'Membatalkan verifikasi tugas PKG: '.($checklist->karakter->nama ?? 'karakter').'. Alasan: '.$reason,
+                module: 'tracer_karakter',
+                metadata: ['checklist_id' => $checklist->id, 'reason' => $reason],
+                ipAddress: $request->ip()
+            );
+        }
+
+        return redirect()->route('tugas-pkg.verification', ['tab' => 'verification'])->with('success', 'Verifikasi ditolak dan poin dikurangi. Bukti unggahan tetap disimpan.');
     }
 
     /**
      * Delete a karakter checklist — reverse points if was verified.
      */
     public function destroy(Request $request, SiswaKarakterChecklist $checklist)
+    {
+        abort_unless(Auth::user()?->isActive() && Auth::user()->isAdmin(), 403);
+
+        return $this->withLockedReview($checklist, fn (SiswaKarakterChecklist $locked) => $this->destroyLocked($request, $locked));
+    }
+
+    private function withLockedReview(SiswaKarakterChecklist $checklist, callable $action)
+    {
+        return DB::transaction(function () use ($checklist, $action) {
+            abort_unless(KelompokBinaanReview::lockStudentAndCheck(Auth::user(), $checklist->siswa_id), 403);
+            $locked = SiswaKarakterChecklist::where('siswa_id', $checklist->siswa_id)
+                ->lockForUpdate()->findOrFail($checklist->id);
+
+            return $action($locked);
+        });
+    }
+
+    private function destroyLocked(Request $request, SiswaKarakterChecklist $checklist)
     {
         $request->validate([
             'reason' => 'required|string|min:5|max:500',
@@ -632,12 +664,12 @@ class SiswaKarakterController extends Controller
                     $siswaPoint->addPoints(
                         -$pointsToReverse,
                         'character',
-                        'Hapus data: ' . $karakter->nama . ' (-' . $pointsToReverse . ' poin). Alasan: ' . $reason . ' (oleh ' . $actor . ')',
+                        'Hapus data: '.$karakter->nama.' (-'.$pointsToReverse.' poin). Alasan: '.$reason.' (oleh '.$actor.')',
                         $checklist,
                         $this->buildChecklistPointMetadata($checklist)
                     );
                 } catch (\Exception $e) {
-                    \Log::warning('Gamification error on destroy: ' . $e->getMessage());
+                    \Log::warning('Gamification error on destroy: '.$e->getMessage());
                 }
             }
         }
@@ -656,10 +688,10 @@ class SiswaKarakterController extends Controller
         // Log activity for pamong
         $user = Auth::user();
         if ($user && $user->usesPamongPermissionSystem()) {
-            \App\Models\PamongActivityLog::log(
+            PamongActivityLog::log(
                 userId: $user->id,
                 action: 'delete',
-                description: 'Menghapus data tugas PKG: ' . $karakterName . ' untuk siswa ' . $siswaName . '. Alasan: ' . $reason,
+                description: 'Menghapus data tugas PKG: '.$karakterName.' untuk siswa '.$siswaName.'. Alasan: '.$reason,
                 module: 'tracer_karakter',
                 metadata: ['reason' => $reason, 'karakter' => $karakterName, 'siswa' => $siswaName],
                 ipAddress: $request->ip()
@@ -674,10 +706,14 @@ class SiswaKarakterController extends Controller
      */
     public function restore(Request $request, $id)
     {
+        abort_unless(Auth::user()?->isActive() && Auth::user()->isAdmin(), 403);
         $checklist = SiswaKarakterChecklist::onlyTrashed()->findOrFail($id);
 
         DB::beginTransaction();
         try {
+            abort_unless(KelompokBinaanReview::lockStudentAndCheck(Auth::user(), $checklist->siswa_id), 403);
+            $checklist = SiswaKarakterChecklist::onlyTrashed()->where('siswa_id', $checklist->siswa_id)
+                ->lockForUpdate()->findOrFail($id);
             $checklist->restore();
             $checklist->update([
                 'deleted_by' => null,
@@ -698,12 +734,12 @@ class SiswaKarakterController extends Controller
                         $siswaPoint->addPoints(
                             $points,
                             'character',
-                            'Restore data: ' . $karakter->nama . ' (+' . $points . ' poin) oleh ' . $actor,
+                            'Restore data: '.$karakter->nama.' (+'.$points.' poin) oleh '.$actor,
                             $checklist,
                             $this->buildChecklistPointMetadata($checklist)
                         );
                     } catch (\Exception $e) {
-                        \Log::warning('Gamification error on restore: ' . $e->getMessage());
+                        \Log::warning('Gamification error on restore: '.$e->getMessage());
                     }
                 }
             }
@@ -713,20 +749,21 @@ class SiswaKarakterController extends Controller
             // Log activity
             $user = Auth::user();
             if ($user && $user->usesPamongPermissionSystem()) {
-                \App\Models\PamongActivityLog::log(
+                PamongActivityLog::log(
                     userId: $user->id,
                     action: 'restore',
-                    description: 'Restore data tugas PKG: ' . ($checklist->karakter->nama ?? 'karakter') . ' untuk siswa ' . ($checklist->siswa->nama ?? ''),
+                    description: 'Restore data tugas PKG: '.($checklist->karakter->nama ?? 'karakter').' untuk siswa '.($checklist->siswa->nama ?? ''),
                     module: 'tracer_karakter',
                     metadata: ['checklist_id' => $checklist->id],
                     ipAddress: $request->ip()
                 );
             }
 
-            return back()->with('success', 'Data berhasil di-restore!' . ($checklist->isVerified() ? ' Poin telah dikembalikan.' : ''));
+            return back()->with('success', 'Data berhasil di-restore!'.($checklist->isVerified() ? ' Poin telah dikembalikan.' : ''));
         } catch (\Exception $e) {
             DB::rollBack();
-            return back()->with('error', 'Gagal restore data: ' . $e->getMessage());
+
+            return back()->with('error', 'Gagal restore data: '.$e->getMessage());
         }
     }
 
@@ -736,13 +773,13 @@ class SiswaKarakterController extends Controller
     public function verifiedHistory()
     {
         $siswa = Auth::guard('siswa')->user();
-        
+
         $history = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->verified()
             ->with(['karakter', 'verifier'])
             ->orderBy('verified_at', 'desc')
             ->paginate(20);
-        
+
         $historyStats = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
             ->whereNotNull('verified_at')
             ->join('karakter', 'siswa_karakter_checklist.karakter_id', '=', 'karakter.id')
@@ -756,7 +793,7 @@ class SiswaKarakterController extends Controller
 
         $totalVerified = (int) ($historyStats->total_verified ?? 0);
         $totalPoints = (int) ($historyStats->total_points ?? 0);
-        
+
         return view('siswa.tugas-pkg.verified-history', compact('history', 'totalVerified', 'totalPoints'));
     }
 
@@ -769,8 +806,10 @@ class SiswaKarakterController extends Controller
         $categoryTasks = Karakter::active()
             ->where('kategori', $karakter->kategori)
             ->pluck('id');
-        
-        if ($categoryTasks->isEmpty()) return;
+
+        if ($categoryTasks->isEmpty()) {
+            return;
+        }
 
         // Check if all are verified for this siswa
         $verifiedCount = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
@@ -778,21 +817,26 @@ class SiswaKarakterController extends Controller
             ->verified()
             ->distinct('karakter_id')
             ->count('karakter_id');
-        
+
         if ($verifiedCount >= $categoryTasks->count()) {
             // Check if bonus was already awarded today for this category
-            $alreadyAwarded = \App\Models\PointTransaction::where('siswa_id', $siswa->id)
-                ->where('description', 'like', '%Bonus kategori ' . $karakter->kategori_label . '%')
+            $alreadyAwarded = PointTransaction::where('siswa_id', $siswa->id)
+                ->where('description', 'like', '%Bonus kategori '.$karakter->kategori_label.'%')
                 ->whereDate('created_at', today())
                 ->exists();
-            
-            if (!$alreadyAwarded) {
+
+            if (! $alreadyAwarded) {
                 $bonusPoints = 50; // Bonus for completing all tasks in a category
                 $siswaPoint = $gamificationService->getOrCreateSiswaPoint($siswa);
+                // 'bonus' BUKAN nilai sah pada enum point_transactions.source
+                // ('attendance','character','badge','manual','streak','perfect_month','game'),
+                // sehingga insert gagal dan bonus 50 poin tidak pernah tersimpan.
+                // Dipakai 'manual' — sah dan tetap masuk akumulasi bonus_points
+                // (SiswaPoint::addPoints memakai cabang default).
                 $siswaPoint->addPoints(
                     $bonusPoints,
-                    'bonus',
-                    '🎉 Bonus kategori ' . $karakter->kategori_label . ': Semua tugas selesai & terverifikasi (+' . $bonusPoints . ' poin)'
+                    'manual',
+                    '🎉 Bonus kategori '.$karakter->kategori_label.': Semua tugas selesai & terverifikasi (+'.$bonusPoints.' poin)'
                 );
             }
         }

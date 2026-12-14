@@ -838,7 +838,10 @@ class SiswaController extends Controller
      */
     public function resetOrtuPassword(Siswa $siswa)
     {
-        $siswa->ortu_username = $siswa->nis;
+        // A password reset must not revert an independently renamed parent login.
+        if (blank($siswa->ortu_username)) {
+            $siswa->ortu_username = $siswa->nis;
+        }
         $siswa->ortu_password = \Hash::make($siswa->nis);
         $siswa->ortu_password_plain = $siswa->nis;
         $siswa->save();

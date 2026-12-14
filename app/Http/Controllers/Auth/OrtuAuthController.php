@@ -39,7 +39,8 @@ class OrtuAuthController extends Controller
         $this->loginThrottle->ensureNotLimited($request, 'orang-tua', $identity, 'username');
 
         // Find siswa by ortu_username
-        $siswa = Siswa::where('ortu_username', $request->username)->first();
+        $matches = Siswa::where('ortu_username', $request->username)->limit(2)->get();
+        $siswa = $matches->count() === 1 ? $matches->first() : null;
 
         if (! $siswa || ! $siswa->canLogin()) {
             $this->loginThrottle->recordFailure($request, 'orang-tua', $identity);
@@ -52,9 +53,10 @@ class OrtuAuthController extends Controller
         // Check ortu_password — ortu has independent credentials from siswa
         // If ortu_password not set yet, initialize it to NIS (default)
         if (!$siswa->ortu_password) {
-            $siswa->ortu_password = Hash::make($siswa->nis);
-            $siswa->ortu_password_plain = $siswa->nis;
-            $siswa->save();
+            $siswa->newModelQuery()->whereKey($siswa->getKey())
+                ->where(fn ($q) => $q->whereNull('ortu_password')->orWhere('ortu_password', ''))
+                ->update(['ortu_password' => Hash::make($siswa->nis)]);
+            $siswa->refresh();
         }
         if (!Hash::check($request->password, $siswa->ortu_password)) {
             $this->loginThrottle->recordFailure($request, 'orang-tua', $identity);

@@ -15,6 +15,17 @@ class ScheduleReminderController extends Controller
     public function __construct()
     {
         $this->middleware('auth');
+        // Match attendance schedules; calendar events retain their own audience filter.
+        $this->middleware(function ($request, $next) {
+            $user = $request->user('web');
+            abort_unless($user instanceof \App\Models\User && $user->isActive()
+                && ($user->isAdmin() || ($user->usesPamongPermissionSystem() && !$user->isGuru())), 403);
+            return $next($request);
+        })->except('getEvents');
+        $this->middleware('pamong.permission:jadwal,view')->only('index');
+        $this->middleware('pamong.permission:jadwal,create')->only(['create', 'store']);
+        $this->middleware('pamong.permission:jadwal,edit')->only(['edit', 'update', 'toggle']);
+        $this->middleware('pamong.permission:jadwal,delete')->only('destroy');
     }
 
     /**
@@ -104,7 +115,7 @@ class ScheduleReminderController extends Controller
             $attendanceIsActive = $request->boolean('attendance_is_active', true);
 
             if ($attendanceIsActive) {
-                AttendanceSchedule::where('is_active', true)->update(['is_active' => false]);
+                AttendanceSchedule::where('is_active', true)->eachById(fn ($other) => $other->update(['is_active' => false]));
             }
 
             AttendanceSchedule::create([

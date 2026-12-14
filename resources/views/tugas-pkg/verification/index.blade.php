@@ -190,7 +190,7 @@
                                 </div>
                             </div>
                         </td>
-                        <td class="px-6 py-4 text-sm text-gray-500 dark:text-gray-300" data-label="Pendidikan & Binaan"><span class="block font-medium">{{ $siswa->school_grade_label }}</span><span class="block text-xs">{{ $siswa->pamongAssignments->pluck('pamong')->filter()->map(fn ($pamong) => $pamong->name ?: $pamong->username)->join(', ') ?: 'Belum memiliki Pamong' }}</span></td>
+                        <td class="px-6 py-4 text-sm text-gray-500 dark:text-gray-300" data-label="Pendidikan & Binaan"><span class="block font-medium">{{ $siswa->school_grade_label }}</span><span class="block text-xs">{{ $siswa->activeKelompokBinaan->first()?->pamong?->display_name ?: 'Belum memiliki Pamong binaan' }}</span></td>
                         <td class="pkg-mobile-actions px-6 py-4 whitespace-nowrap text-center" data-label="Aksi">
                             <div class="flex items-center justify-center gap-2">
                                 <a href="{{ route('tugas-pkg.check', $siswa) }}" class="pkg-btn-primary px-3 py-1 text-sm">

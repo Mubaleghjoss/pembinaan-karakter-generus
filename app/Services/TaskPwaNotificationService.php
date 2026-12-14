@@ -52,16 +52,11 @@ class TaskPwaNotificationService
 
     public function pendingVerificationCount(User $user): int
     {
-        if (! $user->hasPamongMenuAccess('tracer_karakter')) {
+        if (! KelompokBinaanReview::allows($user) || ! $user->hasPamongMenuAccess('tracer_karakter')) {
             return 0;
         }
 
-        $query = SiswaKarakterChecklist::query()->whereNull('verified_at');
-
-        if ($user->isTeacher()) {
-            $assignedIds = $user->getAssignedSiswaIds();
-            $query->whereIn('siswa_id', $assignedIds ?: [0]);
-        }
+        $query = KelompokBinaanReview::scope(SiswaKarakterChecklist::query()->whereNull('verified_at'), $user);
 
         return (int) $query->count();
     }
@@ -92,15 +87,8 @@ class TaskPwaNotificationService
                     return ! $hasAvailableReviewer || (int) $reviewer->id === (int) $user->id;
                 }
 
-                if (! ($user->isAdmin() || $user->usesPamongPermissionSystem())) {
-                    return false;
-                }
-
-                if (! $user->hasPamongMenuAccess('tracer_karakter')) {
-                    return false;
-                }
-
-                return ! $user->isTeacher() || $user->isAssignedTo($siswa);
+                return $user->hasPamongMenuAccess('tracer_karakter')
+                    && KelompokBinaanReview::canReview($user, $siswa->id);
             });
 
         $sent = 0;

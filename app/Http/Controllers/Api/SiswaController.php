@@ -96,6 +96,12 @@ class SiswaController extends Controller
      */
     public function update(UpdateSiswaRequest $request, Siswa $siswa): JsonResponse
     {
+        // The general student editor must not bypass the account rename policy.
+        foreach (['nis', 'ortu_username'] as $identity) {
+            if ($request->has($identity) && $request->input($identity) !== $siswa->getRawOriginal($identity)) {
+                abort(409, 'Perubahan identitas belum aman.');
+            }
+        }
         $dto = UpdateSiswaDTO::fromRequest($request);
         $siswa = $this->siswaService->update($siswa->id, $dto);
         $siswa->load('pamongAssignments.pamong:id,name,username');

@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Materi;
 use App\Models\MateriRppJournal;
 use App\Models\MateriRppJournalAssignee;
+use App\Models\PamongPermission;
 use App\Models\Role;
 use App\Models\ScheduleReminder;
 use App\Models\Siswa;
@@ -334,7 +335,22 @@ class MateriRppJournalFeatureTest extends TestCase
             ['display_name' => 'Pamong', 'permissions' => ['view_students'], 'is_active' => true]
         );
 
-        return User::factory()->create(['role_id' => $role->id]);
+        $pamong = User::factory()->create(['role_id' => $role->id]);
+
+        // Default fallback permission (PamongPermission::FALLBACK_DEFAULT_MENU_PERMISSIONS)
+        // tidak lagi memuat 'rpp_journals', jadi akses jurnal harus diberikan
+        // eksplisit — tanpa menu 'materi' supaya skenario "tanpa akses materi penuh"
+        // tetap teruji.
+        PamongPermission::create([
+            'user_id' => $pamong->id,
+            'menu_permissions' => ['dashboard', 'rpp_journals'],
+            'crud_permissions' => ['rpp_journals' => ['view', 'create', 'edit']],
+            'is_excluded' => false,
+        ]);
+
+        $pamong->unsetRelation('pamongPermission');
+
+        return $pamong;
     }
 
     private function rppSchedule(User $creator): array

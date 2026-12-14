@@ -165,7 +165,7 @@
                     <button type="button" onclick="openVerifyModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}')" class="btn-success col-span-2 justify-center px-3 py-2 text-sm">
                         Verifikasi
                     </button>
-                @else
+                @elseif(\App\Services\KelompokBinaanReview::canUndo(auth()->user(), $checklist))
                     <button type="button" onclick="openUnverifyModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}', {{ $checklist->awarded_points ?? ($checklist->karakter->poin ?? 10) }})" class="pkg-btn-secondary col-span-2 justify-center px-3 py-2 text-sm">
                         Batal verifikasi
                     </button>
@@ -175,9 +175,11 @@
                     Chat siswa
                 </a>@endunless
 
+                @if(auth()->user()->isAdmin())
                 <button type="button" onclick="openDeleteModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}', {{ $checklist->isVerified() ? 'true' : 'false' }}, {{ $checklist->awarded_points ?? ($checklist->karakter->poin ?? 10) }})" class="btn-danger justify-center px-3 py-2 text-sm">
                     Tolak verifikasi
                 </button>
+                @endif
             </div>
         </div>
     </div>

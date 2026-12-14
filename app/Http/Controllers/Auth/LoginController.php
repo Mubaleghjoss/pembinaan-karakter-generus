@@ -147,7 +147,11 @@ class LoginController extends Controller
             : 'dashboard';
 
         if ($request->expectsJson()) {
-            $token = $user->createToken('auth_token')->plainTextToken;
+            $token = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $request) {
+                $account = User::query()->lockForUpdate()->findOrFail($user->getKey());
+                abort_unless($account->isActive() && Hash::check($request->input('password'), $account->password), 401);
+                return $account->createToken('auth_token')->plainTextToken;
+            }, 3);
 
             return response()->json([
                 'message' => 'Login berhasil',

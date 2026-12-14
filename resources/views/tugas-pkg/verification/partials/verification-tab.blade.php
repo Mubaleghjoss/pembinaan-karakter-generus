@@ -345,14 +345,16 @@
                                 <button type="button" onclick="openVerifyModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}')" class="mr-3 rounded-lg px-2 py-1 text-green-600 transition hover:bg-green-50 hover:text-green-900 dark:text-green-400 dark:hover:bg-green-900/20 dark:hover:text-green-300">
                                     Verifikasi
                                 </button>
-                                @else
+                                @elseif(\App\Services\KelompokBinaanReview::canUndo(auth()->user(), $checklist))
                                 <button type="button" onclick="openUnverifyModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}', {{ $checklist->awarded_points ?? ($checklist->karakter->poin ?? 10) }})" class="mr-3 rounded-lg px-2 py-1 text-yellow-600 transition hover:bg-yellow-50 hover:text-yellow-900 dark:text-yellow-400 dark:hover:bg-yellow-900/20 dark:hover:text-yellow-300">
                                     Batal Verifikasi
                                 </button>
                                 @endif
+                                @if(auth()->user()->isAdmin())
                                 <button type="button" onclick="openDeleteModal({{ $checklist->id }}, '{{ addslashes($checklist->siswa->nama) }}', '{{ addslashes($checklist->karakter->nama) }}', {{ $checklist->isVerified() ? 'true' : 'false' }}, {{ $checklist->awarded_points ?? ($checklist->karakter->poin ?? 10) }})" class="rounded-lg px-2 py-1 font-medium text-red-600 transition hover:bg-red-50 hover:text-red-900 dark:text-red-400 dark:hover:bg-red-900/20 dark:hover:text-red-300">
                                     Tolak Verifikasi
                                 </button>
+                                @endif
                             </td>
                         </tr>
                         @empty
@@ -399,10 +401,12 @@
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
             Batal
         </button>
+        @if(auth()->user()->isAdmin())
         <button @click="confirmBulkAction('destroy')" class="text-red-600 hover:text-red-800 dark:text-red-400 font-medium text-sm flex items-center gap-1">
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
             Tolak
         </button>
+        @endif
     </div>
     @endif
 </div>

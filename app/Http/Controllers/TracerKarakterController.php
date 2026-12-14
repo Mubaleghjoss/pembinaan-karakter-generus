@@ -6,14 +6,13 @@ use App\Models\TracerKarakter;
 use App\Models\Karakter;
 use App\Models\Siswa;
 use App\Models\PamongPresensi;
-use App\Models\PamongSiswa;
+use App\Services\KelompokBinaanReview;
 use App\Models\User;
 use App\Imports\TracerKarakterImport;
 use App\Exports\TracerKarakterTemplateExport;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use App\Models\SiswaKarakterChecklist;
 use App\Support\TargetGrade;
@@ -35,17 +34,11 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Get students based on user role
-        if ($user->isTeacher()) {
-            // Pamong can only see assigned students
-            $siswaQuery = Siswa::whereIn('id', $user->getAssignedSiswaIds());
-        } else {
-            // Admin can see all students
-            $siswaQuery = Siswa::active();
-        }
+        abort_unless(KelompokBinaanReview::allows($user), 403);
+        $siswaQuery = KelompokBinaanReview::scope(Siswa::active(), $user, 'siswa.id');
         
         if ($request->filled('school_grade')) $siswaQuery->where('school_grade', $request->school_grade);
-        if ($request->filled('pamong_id')) $siswaQuery->whereHas('pamongAssignments', fn ($assignment) => $assignment->where('pamong_id', $request->integer('pamong_id')));
+        if ($request->filled('pamong_id')) $siswaQuery->whereIn('siswa.id', KelompokBinaanReview::studentIds($request->integer('pamong_id')));
         
         // Search by name or NIS
         if ($request->filled('search')) {
@@ -56,15 +49,12 @@ class TracerKarakterController extends Controller
             });
         }
         
-        $siswaList = $siswaQuery->with('pamongAssignments.pamong:id,name,username')->paginate(20);
+        $siswaList = $siswaQuery->with('activeKelompokBinaan.pamong:id,name,username')->paginate(20);
         $schoolGradeOptions = TargetGrade::schoolClassOptions();
         $pamongOptions = User::query()->where('status', 'active')->whereHas('role', fn ($query) => $query->where('name', User::ROLE_TEACHER))->orderByRaw('COALESCE(name, username)')->get(['id', 'name', 'username']);
         
         // Get verification stats for badge
-        $statsQuery = \App\Models\SiswaKarakterChecklist::query();
-        if ($user->isTeacher()) {
-            $statsQuery->whereIn('siswa_id', $user->getAssignedSiswaIds());
-        }
+        $statsQuery = KelompokBinaanReview::scope(SiswaKarakterChecklist::query(), $user);
         
         $stats = [
             'total' => $statsQuery->count(),
@@ -76,9 +66,7 @@ class TracerKarakterController extends Controller
         $checklistQuery = \App\Models\SiswaKarakterChecklist::with(['siswa.alumniReviewer:id,name', 'karakter', 'verifier', 'ortuComments'])
             ->orderBy('checked_at', 'desc');
         
-        if ($user->isTeacher()) {
-            $checklistQuery->whereIn('siswa_id', $user->getAssignedSiswaIds());
-        }
+        KelompokBinaanReview::scope($checklistQuery, $user);
         
         // Apply verification filters (default to 'unverified' to show pending tasks first)
         $status = $request->input('status', 'unverified');
@@ -111,7 +99,7 @@ class TracerKarakterController extends Controller
         
         // Get siswa options for verification filter
         $siswaOptions = $user->isTeacher() 
-            ? Siswa::whereIn('id', $user->getAssignedSiswaIds())->get()
+            ? KelompokBinaanReview::scope(Siswa::query(), $user, 'siswa.id')->get()
             : Siswa::query()->where('is_active', true)->whereIn('status', ['active', 'graduated'])->get();
         $karakterOptions = Karakter::active()->orderBy('nama')->get();
 
@@ -147,8 +135,6 @@ class TracerKarakterController extends Controller
             ->orderBy('name')
             ->get();
 
-        $assignedStudentIds = $viewer->isTeacher() ? $viewer->getAssignedSiswaIds() : null;
-
         $verificationBase = SiswaKarakterChecklist::query()
             ->whereNotNull('verified_by')
             ->whereNotNull('verified_at')
@@ -156,7 +142,7 @@ class TracerKarakterController extends Controller
                 Carbon::parse($startDate)->startOfDay(),
                 Carbon::parse($endDate)->endOfDay(),
             ])
-            ->when($assignedStudentIds !== null, fn ($query) => $query->whereIn('siswa_id', $assignedStudentIds));
+            ->when($viewer->isTeacher(), fn ($query) => $query->where('verified_by', $viewer->id));
 
         $verificationSummary = (clone $verificationBase)
             ->selectRaw('verified_by, COUNT(*) as total_verifications, COUNT(DISTINCT siswa_id) as siswa_verified')
@@ -180,14 +166,15 @@ class TracerKarakterController extends Controller
                 return $minutes->isNotEmpty() ? round($minutes->avg(), 1) : null;
             });
 
-        $pendingBacklog = PamongSiswa::query()
-            ->whereNull('pamong_siswa.ended_at')
-            ->join('siswa_karakter_checklist as skc', 'skc.siswa_id', '=', 'pamong_siswa.siswa_id')
-            ->selectRaw('pamong_siswa.pamong_id, COUNT(skc.id) as pending_backlog')
+        $pendingBacklog = DB::table('kelompok_binaan_anggota as anggota')
+            ->join('kelompok_binaan as kelompok', 'kelompok.id', '=', 'anggota.kelompok_binaan_id')
+            ->join('siswa_karakter_checklist as skc', 'skc.siswa_id', '=', 'anggota.siswa_id')
+            ->selectRaw('kelompok.pamong_id, COUNT(skc.id) as pending_backlog')
+            ->whereNull('kelompok.archived_at')
             ->whereNull('skc.verified_at')
             ->whereNull('skc.deleted_at')
-            ->when($assignedStudentIds !== null, fn ($query) => $query->whereIn('skc.siswa_id', $assignedStudentIds))
-            ->groupBy('pamong_siswa.pamong_id')
+            ->when($viewer->isTeacher(), fn ($query) => $query->where('kelompok.pamong_id', $viewer->id))
+            ->groupBy('kelompok.pamong_id')
             ->pluck('pending_backlog', 'pamong_id');
 
         $attendanceBase = PamongPresensi::query()
@@ -258,10 +245,7 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Verify pamong access control
-        if ($user->isTeacher() && !$user->isAssignedTo($siswa)) {
-            abort(403, 'Anda tidak memiliki akses ke siswa ini.');
-        }
+        abort_unless(KelompokBinaanReview::canReview($user, $siswa->id), 403, 'Anda tidak memiliki akses ke siswa ini.');
         
         // Get active karakter available today.
         $karakterList = Karakter::active()
@@ -286,10 +270,7 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Verify pamong access control
-        if ($user->isTeacher() && !$user->isAssignedTo($siswa)) {
-            abort(403, 'Anda tidak memiliki akses ke siswa ini.');
-        }
+        abort_unless(KelompokBinaanReview::canReview($user, $siswa->id), 403, 'Anda tidak memiliki akses ke siswa ini.');
         
         $request->validate([
             'karakter_ids' => 'required|array|min:1',
@@ -298,7 +279,6 @@ class TracerKarakterController extends Controller
         ]);
         
         $checkedAt = now();
-        $totalPoints = 0;
         $availableKarakter = Karakter::active()
             ->availableOn($checkedAt)
             ->whereIn('id', $request->karakter_ids)
@@ -311,60 +291,64 @@ class TracerKarakterController extends Controller
             return back()->with('error', 'Ada tugas yang berada di luar periode aktif, sehingga tidak bisa dicatat.');
         }
         
-        foreach ($request->karakter_ids as $karakterId) {
-            // Create TracerKarakter record (pamong tracking)
-            $tracerKarakter = TracerKarakter::create([
-                'siswa_id' => $siswa->id,
-                'karakter_id' => $karakterId,
-                'pamong_id' => $user->id,
-                'checked_at' => $checkedAt,
-                'catatan' => $request->catatan,
-            ]);
-            
-            // Also create SiswaKarakterChecklist (auto-verified by pamong)
-            // so the siswa can see it on their tugas PKG page
-            $existingChecklist = \App\Models\SiswaKarakterChecklist::where('siswa_id', $siswa->id)
-                ->where('karakter_id', $karakterId)
-                ->whereDate('checked_at', $checkedAt->toDateString())
-                ->first();
+        $totalPoints = DB::transaction(function () use ($user, $siswa, $request, $checkedAt) {
+            abort_unless(KelompokBinaanReview::lockStudentAndCheck($user, $siswa->id), 403);
+            $totalPoints = 0;
 
-            if ($existingChecklist) {
-                $existingChecklist->update([
-                    'verified_by' => $user->id,
-                    'verified_at' => $checkedAt,
-                    'notes' => $request->catatan ?? 'Diceklis oleh pamong ' . $user->username,
-                ]);
-                $checklist = $existingChecklist;
-            } else {
-                $checklist = \App\Models\SiswaKarakterChecklist::create([
+            foreach (array_unique($request->karakter_ids) as $karakterId) {
+                $existingChecklist = SiswaKarakterChecklist::where('siswa_id', $siswa->id)
+                    ->where('karakter_id', $karakterId)
+                    ->whereDate('checked_at', $checkedAt->toDateString())
+                    ->lockForUpdate()->first();
+                if ($existingChecklist?->isVerified()) {
+                    continue;
+                }
+
+                TracerKarakter::create([
                     'siswa_id' => $siswa->id,
                     'karakter_id' => $karakterId,
+                    'pamong_id' => $user->id,
                     'checked_at' => $checkedAt,
+                    'catatan' => $request->catatan,
+                ]);
+
+                $verification = [
                     'verified_by' => $user->id,
                     'verified_at' => $checkedAt,
-                    'notes' => $request->catatan ?? 'Diceklis oleh pamong ' . $user->username,
-                ]);
+                    'notes' => $request->catatan,
+                ];
+                if ($existingChecklist) {
+                    $existingChecklist->update($verification);
+                    $checklist = $existingChecklist;
+                } else {
+                    $checklist = SiswaKarakterChecklist::create($verification + [
+                        'siswa_id' => $siswa->id,
+                        'karakter_id' => $karakterId,
+                        'checked_at' => $checkedAt,
+                    ]);
+                }
+
+                $karakter = $checklist->karakter;
+                $points = (int) ($checklist->awarded_points ?? ($karakter->poin ?? 10));
+                $totalPoints += $points;
+
+                try {
+                    $gamificationService = app(\App\Services\GamificationService::class);
+                    $siswaPoint = $gamificationService->getOrCreateSiswaPoint($siswa);
+                    $siswaPoint->addPoints(
+                        $points,
+                        'character',
+                        'Ceklis oleh pamong: ' . ($karakter->nama ?? 'karakter') . ' (+' . $points . ' poin)',
+                        $checklist,
+                        $this->buildChecklistPointMetadata($checklist)
+                    );
+                } catch (\Exception $e) {
+                    \Log::warning('Gamification character points failed: ' . $e->getMessage());
+                }
             }
 
-            // Award gamification points
-            $karakter = \App\Models\Karakter::find($karakterId);
-            $points = (int) ($checklist->awarded_points ?? ($karakter->poin ?? 10));
-            $totalPoints += $points;
-
-            try {
-                $gamificationService = app(\App\Services\GamificationService::class);
-                $siswaPoint = $gamificationService->getOrCreateSiswaPoint($siswa);
-                $siswaPoint->addPoints(
-                    $points,
-                    'character',
-                    'Ceklis oleh pamong: ' . ($karakter->nama ?? 'karakter') . ' (+' . $points . ' poin)',
-                    $checklist,
-                    $this->buildChecklistPointMetadata($checklist)
-                );
-            } catch (\Exception $e) {
-                \Log::warning('Gamification character points failed: ' . $e->getMessage());
-            }
-        }
+            return $totalPoints;
+        }, 3);
         
         // Log activity
         if ($user->usesPamongPermissionSystem()) {
@@ -391,10 +375,7 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Verify pamong access control
-        if ($user->isTeacher() && !$user->isAssignedTo($siswa)) {
-            abort(403, 'Anda tidak memiliki akses ke siswa ini.');
-        }
+        abort_unless(KelompokBinaanReview::canReview($user, $siswa->id), 403, 'Anda tidak memiliki akses ke siswa ini.');
         
         $query = TracerKarakter::where('siswa_id', $siswa->id)
             ->with(['karakter', 'pamong']);
@@ -429,35 +410,21 @@ class TracerKarakterController extends Controller
     public function rekap(Request $request)
     {
         $user = Auth::user();
-        $assignedSiswaIds = $user->isTeacher() ? $user->getAssignedSiswaIds() : null;
-        $filters = $request->only(['school_grade', 'pamong_id', 'start_date', 'end_date']);
-        $cacheKey = 'tracer_rekap:' . md5(json_encode([
-            'user_id' => $user->id,
-            'role' => $user->role?->name,
-            'filters' => $filters,
-        ]));
-
-        $payload = Cache::remember($cacheKey, now()->addSeconds(90), function () use ($user, $assignedSiswaIds, $request) {
-            $siswaQuery = Siswa::active();
-
-            if ($assignedSiswaIds !== null) {
-                $siswaQuery->whereIn('id', $assignedSiswaIds);
-            }
+        abort_unless(KelompokBinaanReview::allows($user), 403);
+        // Do not cache results that would keep exposing a former member after transfer.
+        $payload = (function () use ($request, $user) {
+            $siswaQuery = KelompokBinaanReview::scope(Siswa::active(), $user, 'siswa.id');
 
             if ($request->filled('school_grade')) {
                 $siswaQuery->where('school_grade', TargetGrade::normalizeSchoolClassInput($request->school_grade));
             }
 
             if (! $user->isTeacher() && $request->filled('pamong_id')) {
-                $pamongSiswaIds = \App\Models\PamongSiswa::active()->where('pamong_id', $request->pamong_id)
-                    ->pluck('siswa_id');
+                $pamongSiswaIds = KelompokBinaanReview::studentIds($request->integer('pamong_id'));
                 $siswaQuery->whereIn('id', $pamongSiswaIds);
             }
 
-            // pamongAssignments adalah baris pivot pamong_siswa (tanpa kolom name/username);
-            // nama pamong ada di relasi bersarang ->pamong. Memilih kolom langsung di
-            // pivot memicu SQLSTATE[42S22] Unknown column 'name'.
-            $siswaList = $siswaQuery->with('pamongAssignments.pamong:id,name,username')->get();
+            $siswaList = $siswaQuery->get();
             $totalKarakter = Karakter::active()->count();
 
             $statsQuery = TracerKarakter::query();
@@ -509,11 +476,11 @@ class TracerKarakterController extends Controller
 
             $schoolGradeOptions = TargetGrade::schoolClassOptions();
             $pamongOptions = ! $user->isTeacher()
-                ? \App\Models\User::whereHas('role', fn($q) => $q->whereIn('name', User::operationalRoleNames()))->get()
+                ? User::whereHas('role', fn ($q) => $q->where('name', User::ROLE_TEACHER))->get()
                 : collect();
 
             return compact('rekapData', 'rekapSummary', 'schoolGradeOptions', 'pamongOptions', 'totalKarakter');
-        });
+        })();
 
         return view('tugas-pkg.verification.rekap', $payload);
     }
@@ -527,12 +494,8 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Get students based on user role
-        if ($user->isTeacher()) {
-            $siswaQuery = Siswa::whereIn('id', $user->getAssignedSiswaIds());
-        } else {
-            $siswaQuery = Siswa::active();
-        }
+        abort_unless(KelompokBinaanReview::allows($user), 403);
+        $siswaQuery = KelompokBinaanReview::scope(Siswa::active(), $user, 'siswa.id');
         
         // Apply filters
         if ($request->filled('school_grade')) {
@@ -540,8 +503,7 @@ class TracerKarakterController extends Controller
         }
         
         if (! $user->isTeacher() && $request->filled('pamong_id')) {
-            $pamongSiswaIds = \App\Models\PamongSiswa::active()->where('pamong_id', $request->pamong_id)
-                ->pluck('siswa_id');
+            $pamongSiswaIds = KelompokBinaanReview::studentIds($request->integer('pamong_id'));
             $siswaQuery->whereIn('id', $pamongSiswaIds);
         }
         
@@ -635,6 +597,7 @@ class TracerKarakterController extends Controller
      */
     public function import(Request $request)
     {
+        abort_unless(Auth::user()?->isActive() && Auth::user()->isAdmin(), 403);
         $request->validate([
             'file' => 'required|mimes:xlsx,xls,csv|max:5120',
         ], [
@@ -683,12 +646,8 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
         
-        // Get siswa binaan IDs
-        if ($user->isTeacher()) {
-            $siswaIds = $user->getAssignedSiswaIds();
-        } else {
-            $siswaIds = Siswa::active()->pluck('id')->toArray();
-        }
+        abort_unless(KelompokBinaanReview::allows($user), 403);
+        $siswaIds = $user->isTeacher() ? KelompokBinaanReview::studentIds($user->id) : Siswa::active()->select('id');
         
         // Get available karakter grouped by category
         $allKarakter = Karakter::active()->get()->filter(fn($k) => $k->isAvailable());
@@ -737,9 +696,9 @@ class TracerKarakterController extends Controller
     {
         $user = Auth::user();
 
-        // Get siswa options based on role
+        abort_unless(KelompokBinaanReview::allows($user), 403);
         if ($user->isTeacher()) {
-            $siswaOptions = Siswa::whereIn('id', $user->getAssignedSiswaIds())->orderBy('nama')->get();
+            $siswaOptions = KelompokBinaanReview::scope(Siswa::query(), $user, 'siswa.id')->orderBy('nama')->get();
         } else {
             $siswaOptions = Siswa::query()->where('is_active', true)->whereIn('status', ['active', 'graduated'])->orderBy('nama')->get();
         }
@@ -754,7 +713,8 @@ class TracerKarakterController extends Controller
         $summary = null;
 
         if ($request->filled('siswa_id')) {
-            $selectedSiswa = Siswa::find($request->siswa_id);
+            abort_unless(KelompokBinaanReview::canReview($user, $request->integer('siswa_id')), 403);
+            $selectedSiswa = Siswa::find($request->integer('siswa_id'));
             
             $query = SiswaKarakterChecklist::with(['karakter', 'verifier', 'ortuComments'])
                 ->where('siswa_id', $request->siswa_id)
@@ -813,9 +773,11 @@ class TracerKarakterController extends Controller
      */
     public function bulkAction(Request $request)
     {
+        $user = Auth::user();
+        abort_unless(KelompokBinaanReview::allows($user), 403);
         $request->validate([
-            'ids' => 'required|array|min:1',
-            'ids.*' => 'exists:siswa_karakter_checklist,id',
+            'ids' => 'required|array|min:1|max:50',
+            'ids.*' => 'integer|min:1',
             'action' => 'required|in:verify,unverify,destroy',
             'reason' => 'nullable|string|max:500',
             'notes' => 'nullable|string|max:500',
@@ -825,22 +787,25 @@ class TracerKarakterController extends Controller
         $action = $request->action;
         $reason = $request->reason;
         $notes = $request->notes;
-        $user = Auth::user();
+        abort_if($action === 'destroy' && ! $user->isAdmin(), 403);
         $actor = Auth::user()->username ?? Auth::user()->name ?? 'Admin';
         $count = 0;
 
         DB::beginTransaction();
         try {
-            $checklistsQuery = SiswaKarakterChecklist::whereIn('id', $ids)->with(['siswa', 'karakter']);
-
-            if ($user?->isTeacher()) {
-                $checklistsQuery->whereIn('siswa_id', $user->getAssignedSiswaIds());
-            }
-
-            $checklists = $checklistsQuery->get();
+            $checklists = KelompokBinaanReview::scope(SiswaKarakterChecklist::whereIn('id', $ids), $user)
+                ->orderBy('siswa_id')->orderBy('id')->get(['id', 'siswa_id']);
             $gamificationService = app(\App\Services\GamificationService::class);
 
-            foreach ($checklists as $checklist) {
+            foreach ($checklists as $candidate) {
+                if (! KelompokBinaanReview::lockStudentAndCheck($user, $candidate->siswa_id)) {
+                    continue;
+                }
+                $checklist = SiswaKarakterChecklist::where('siswa_id', $candidate->siswa_id)
+                    ->with(['siswa', 'karakter'])->lockForUpdate()->find($candidate->id);
+                if (! $checklist) {
+                    continue;
+                }
                 if ($action === 'verify') {
                     if (!$checklist->isVerified()) {
                         $checklist->update([
@@ -873,7 +838,7 @@ class TracerKarakterController extends Controller
                         $count++;
                     }
                 } elseif ($action === 'unverify') {
-                    if ($checklist->isVerified()) {
+                    if ($checklist->isVerified() && KelompokBinaanReview::canUndo($user, $checklist)) {
                         // Reverse points
                         $siswa = $checklist->siswa;
                         $karakter = $checklist->karakter;
@@ -899,7 +864,6 @@ class TracerKarakterController extends Controller
                             'verified_at' => null,
                             'notes' => null,
                         ]);
-                        $checklist->clearStoredEvidenceFiles();
                         $count++;
                     }
                 } elseif ($action === 'destroy') {

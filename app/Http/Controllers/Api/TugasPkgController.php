@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Api\Concerns\ResolvesSiswaToken;
 use App\Http\Controllers\Controller;
 use App\Models\Karakter;
+use App\Models\KarakterLuhur;
 use App\Models\OrtuComment;
+use App\Models\PointTransaction;
 use App\Models\Siswa;
 use App\Models\SiswaKarakterChecklist;
 use Illuminate\Http\JsonResponse;
@@ -64,13 +66,18 @@ class TugasPkgController extends Controller
             ->get()
             ->groupBy('siswa_karakter_checklist_id');
 
-        $items = $tasks->map(function (Karakter $k) use ($checked, $comments) {
+        $catalog = KarakterLuhur::query()->whereBetween('nomor', [1, 29])
+            ->get(['id', 'nomor', 'nama'])->keyBy('id');
+        $items = $tasks->map(function (Karakter $k) use ($checked, $comments, $catalog) {
             $entry = $checked->get($k->id);
+            $link = $catalog->get($entry ? $entry->karakter_luhur_snapshot_id : $k->karakter_luhur_id);
 
             return [
                 'id' => $k->id,
                 'nama' => $k->nama,
+                'karakter_luhur_label' => $link ? $link->nomor.'. '.$link->nama : null,
                 'deskripsi' => $k->deskripsi,
+                'tanggal_selesai' => $k->tanggal_selesai?->toDateString(),
                 'kategori' => $k->kategori,
                 'kategori_label' => $k->kategori_label,
                 'poin' => $k->poin,
@@ -190,11 +197,29 @@ class TugasPkgController extends Controller
             }
         }
 
-        $existing = SiswaKarakterChecklist::query()
-            ->where('siswa_id', $siswa->id)
-            ->where('karakter_id', $karakter->id)
-            ->whereDate('checked_at', now()->toDateString())
-            ->first();
+        [$checklist, $existing] = DB::transaction(function () use ($siswa, $karakter, $data) {
+            // The database unique key includes the time, not just the work day.
+            Siswa::query()->lockForUpdate()->findOrFail($siswa->id);
+            $now = now();
+            $existing = SiswaKarakterChecklist::query()
+                ->where('siswa_id', $siswa->id)
+                ->where('karakter_id', $karakter->id)
+                ->whereDate('checked_at', $now->toDateString())->first();
+            if ($existing) {
+                return [null, $existing];
+            }
+
+            return [SiswaKarakterChecklist::create([
+                'siswa_id' => $siswa->id,
+                'karakter_id' => $karakter->id,
+                'checked_at' => $now,
+                'hasil_teks' => $data['hasil_teks'] ?? null,
+                'student_note' => $data['student_note'] ?? null,
+                'click_history' => isset($data['click_count'])
+                    ? ['source' => 'mobile', 'count' => (int) $data['click_count']]
+                    : null,
+            ]), null];
+        });
 
         if ($existing) {
             return response()->json([
@@ -206,16 +231,6 @@ class TugasPkgController extends Controller
             ], 409);
         }
 
-        $checklist = DB::transaction(fn () => SiswaKarakterChecklist::create([
-            'siswa_id' => $siswa->id,
-            'karakter_id' => $karakter->id,
-            'checked_at' => now(),
-            'hasil_teks' => $data['hasil_teks'] ?? null,
-            'student_note' => $data['student_note'] ?? null,
-            'click_history' => isset($data['click_count'])
-                ? ['source' => 'mobile', 'count' => (int) $data['click_count']]
-                : null,
-        ]));
 
         return response()->json([
             'success' => true,
@@ -239,13 +254,23 @@ class TugasPkgController extends Controller
         $query = SiswaKarakterChecklist::query()
             ->where('siswa_id', $siswa->id)
             ->with(['karakter', 'verifier'])
-            ->orderByDesc('checked_at');
+            ->orderByDesc('checked_at')->orderByDesc('id');
 
         if ($request->boolean('only_unverified')) {
             $query->whereNull('verified_at');
         }
 
         $page = $query->paginate($perPage);
+
+        // Undo clears verified_at and notes. Only report a confirmed reversal,
+        // and never expose transaction descriptions or staff-only reasons.
+        $reversed = PointTransaction::query()
+            ->where('siswa_id', $siswa->id)
+            ->where('reference_type', SiswaKarakterChecklist::class)
+            ->whereIn('reference_id', collect($page->items())->pluck('id'))
+            ->where('source', 'character')->where('type', 'spent')
+            ->where('points', '<', 0)
+            ->pluck('reference_id')->flip();
 
         $comments = OrtuComment::query()
             ->where('siswa_id', $siswa->id)
@@ -256,8 +281,9 @@ class TugasPkgController extends Controller
 
         return response()->json([
             'success' => true,
-            'data' => collect($page->items())->map(function (SiswaKarakterChecklist $c) use ($comments) {
+            'data' => collect($page->items())->map(function (SiswaKarakterChecklist $c) use ($comments, $reversed) {
                 return array_merge($this->checklistPayload($c), [
+                    'verification_reversed' => $c->verified_at === null && $reversed->has($c->id),
                     'komentar_ortu' => $comments->get($c->id, collect())->map(fn (OrtuComment $k) => [
                         'id' => $k->id,
                         'comment' => $k->comment,

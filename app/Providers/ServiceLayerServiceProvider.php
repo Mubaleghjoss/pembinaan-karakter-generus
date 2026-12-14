@@ -63,6 +63,8 @@ class ServiceLayerServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        foreach (\App\Services\MobileDomainEvents::MODELS as $model) {
+            $model::observe(\App\Services\MobileDomainEvents::class);
+        }
     }
 }

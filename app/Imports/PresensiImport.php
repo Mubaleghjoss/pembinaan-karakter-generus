@@ -94,7 +94,7 @@ class PresensiImport
             return;
         }
 
-        $siswa = Siswa::where('nis', $nis)->first();
+        $siswa = \App\Support\StudentLoginHistory::forImport($nis);
         if (! $siswa) {
             $this->fail($sheetName, $rowNumber, "siswa dengan NIS {$nis} tidak ditemukan.");
             return;

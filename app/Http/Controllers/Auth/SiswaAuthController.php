@@ -66,8 +66,10 @@ class SiswaAuthController extends Controller
         // Default password = NIS. Jika password siswa belum pernah diset (null/kosong),
         // inisialisasi sekali ke NIS supaya akun lama tetap bisa login memakai NIS.
         if (blank($siswa->password)) {
-            $siswa->password = $siswa->nis;
-            $siswa->save();
+            $siswa->newModelQuery()->whereKey($siswa->getKey())
+                ->where(fn ($q) => $q->whereNull('password')->orWhere('password', ''))
+                ->update(['password' => Hash::make($siswa->nis)]);
+            $siswa->refresh();
         }
 
         if (! Hash::check($request->password, $siswa->password)) {

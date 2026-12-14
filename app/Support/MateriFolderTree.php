@@ -143,6 +143,18 @@ class MateriFolderTree
         return $this->flattenFolders($this->folderTree($includeInactiveFolders, true, true, false));
     }
 
+    public function groupIds(string $group): array
+    {
+        // SQL collations can equate case variants and trailing spaces. Never
+        // guess a root or treat an ambiguous group as an unfiltered request.
+        $roots = MateriFolder::root()->where('name', $group)->get()
+            ->filter(fn (MateriFolder $folder) => $folder->name === $group);
+
+        return $roots->count() === 1
+            ? $this->folderAndDescendantIds($roots->first()->id, false)
+            : [];
+    }
+
     public function folderAndDescendantIds(int $folderId, bool $activeOnly = true): array
     {
         $folders = MateriFolder::query()
@@ -157,6 +169,9 @@ class MateriFolderTree
         $ids = [$folderId];
         $walk = function (int $parentId) use (&$walk, &$ids, $childrenByParent): void {
             foreach ($childrenByParent->get((string) $parentId, collect()) as $child) {
+                if (in_array((int) $child->id, $ids, true)) {
+                    continue;
+                }
                 $ids[] = (int) $child->id;
                 $walk((int) $child->id);
             }
@@ -165,6 +180,44 @@ class MateriFolderTree
         $walk($folderId);
 
         return array_values(array_unique($ids));
+    }
+
+    public function validateParent(?int $parentId, ?MateriFolder $folder = null): void
+    {
+        if ($folder && $folder->parent_id === null && in_array($folder->name, ['PKG', 'PPG'], true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['parent_id' => 'Folder utama tidak dapat dipindahkan.']);
+        }
+        if ($folder && $parentId !== null && in_array($parentId, $this->folderAndDescendantIds((int) $folder->id, false), true)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['parent_id' => 'Folder tidak dapat dipindahkan ke dalam dirinya sendiri.']);
+        }
+        $targetCategory = $this->categoryForFolder($parentId);
+        if ($targetCategory === null) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['parent_id' => 'Pilih folder di bawah PKG atau PPG.']);
+        }
+        $sourceCategory = $folder ? $this->categoryForFolder((int) $folder->id) : null;
+        if ($sourceCategory !== null && $sourceCategory !== $targetCategory) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['parent_id' => 'Folder tidak dapat dipindahkan antara PKG dan PPG.']);
+        }
+    }
+
+    public function categoryForFolder(?int $folderId): ?string
+    {
+        $seen = [];
+        while ($folderId !== null) {
+            if (isset($seen[$folderId])) {
+                return null;
+            }
+            $seen[$folderId] = true;
+            $folder = MateriFolder::find($folderId);
+            if (! $folder) {
+                return null;
+            }
+            if ($folder->parent_id === null) {
+                return in_array($folder->name, ['PKG', 'PPG'], true) ? $folder->name : null;
+            }
+            $folderId = (int) $folder->parent_id;
+        }
+        return null;
     }
 
     private function flattenFolders(Collection $folders, string $prefix = ''): Collection

@@ -453,6 +453,7 @@ class MateriController extends Controller
         ]);
 
         $parentId = $validated['parent_id'] ?? null;
+        app(MateriFolderTree::class)->validateParent($parentId === null ? null : (int) $parentId);
         $maxOrder = MateriFolder::query()
             ->where('parent_id', $parentId)
             ->max('sort_order') ?? 0;
@@ -484,6 +485,14 @@ class MateriController extends Controller
             'sort_order' => 'nullable|integer|min:0|max:999999',
             'is_active' => 'nullable|boolean',
         ]);
+
+        if ($folder->parent_id === null && in_array($folder->name, ['PKG', 'PPG'], true)) {
+            if ($validated['name'] !== $folder->name || ($validated['parent_id'] ?? null) !== null) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['folder' => 'Folder utama tidak dapat dipindahkan atau diubah namanya.']);
+            }
+        } elseif (($validated['parent_id'] ?? null) != $folder->parent_id) {
+            app(MateriFolderTree::class)->validateParent(isset($validated['parent_id']) ? (int) $validated['parent_id'] : null, $folder);
+        }
 
         $folder->update([
             'name' => $validated['name'],

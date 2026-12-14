@@ -7,6 +7,7 @@ use App\Models\Siswa;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
@@ -36,7 +37,13 @@ class SiswaAuthController extends Controller
             'password' => 'required|string',
         ]);
 
-        $siswa = Siswa::where('nis', $data['nis'])->first();
+        return DB::transaction(fn () => $this->authenticateStudent($data), 3);
+    }
+
+    private function authenticateStudent(array $data): JsonResponse
+    {
+        $matches = Siswa::where('nis', $data['nis'])->limit(2)->lockForUpdate()->get();
+        $siswa = $matches->count() === 1 ? $matches->first() : null;
 
         if (! $siswa) {
             throw ValidationException::withMessages([
@@ -69,7 +76,13 @@ class SiswaAuthController extends Controller
             'password' => 'required|string',
         ]);
 
-        $siswa = Siswa::where('ortu_username', $data['username'])->first();
+        return DB::transaction(fn () => $this->authenticateParent($data), 3);
+    }
+
+    private function authenticateParent(array $data): JsonResponse
+    {
+        $matches = Siswa::where('ortu_username', $data['username'])->limit(2)->lockForUpdate()->get();
+        $siswa = $matches->count() === 1 ? $matches->first() : null;
 
         if (! $siswa) {
             throw ValidationException::withMessages([
@@ -121,7 +134,7 @@ class SiswaAuthController extends Controller
      */
     public function logout(Request $request): JsonResponse
     {
-        $request->user()?->currentAccessToken()?->delete();
+        \App\Services\MobileAccount::logout($request);
 
         return response()->json([
             'success' => true,
@@ -144,7 +157,7 @@ class SiswaAuthController extends Controller
         }
 
         $token = $siswa
-            ->createToken($role.'-mobile', [$role], Carbon::now()->addDays(7))
+            ->createToken($role.'-mobile', $role === 'siswa' ? [$role, 'mobile-chat'] : [$role], Carbon::now()->addDays(7))
             ->plainTextToken;
 
         return response()->json([

@@ -464,9 +464,7 @@ class PamongAssignmentBoard {
                 window.showNotification?.('Generus tersebut sudah dibina oleh Pamong tujuan.', 'info');
                 return;
             }
-            if (sourcePamongId !== UNASSIGNED) {
-                next.delete(Number(sourcePamongId));
-            }
+            next.clear();
             next.add(targetId);
         }
 
@@ -576,12 +574,12 @@ class PamongAssignmentBoard {
         this.elements.actionTarget.disabled = available.length === 0;
         this.elements.actionMove.disabled = available.length === 0;
         this.elements.actionMove.textContent = isUnassigned ? 'Tetapkan Pamong' : 'Pindahkan';
-        this.elements.actionAdd.classList.toggle('hidden', isUnassigned);
-        this.elements.actionAdd.disabled = available.length === 0;
+        this.elements.actionAdd.hidden = true;
+        this.elements.actionAdd.disabled = true;
         this.elements.actionEnd.classList.toggle('hidden', isUnassigned);
         this.elements.actionHelp.textContent = isUnassigned
             ? 'Generus akan ditambahkan ke Pamong yang dipilih.'
-            : 'Pindahkan akan mengakhiri binaan pada kolom asal. Tambahkan Pamong mempertahankan seluruh Pamong saat ini.';
+            : 'Satu Generus hanya boleh memiliki satu Pamong. Pindahkan akan mengakhiri semua binaan lama.';
         this.elements.actionDialog.showModal();
         this.elements.actionTarget.focus();
     }
@@ -596,13 +594,7 @@ class PamongAssignmentBoard {
         }
 
         const { studentId, sourcePamongId } = this.actionContext;
-        if (mode === 'add') {
-            const next = copySet(this.currentAssignments.get(studentId));
-            next.add(targetPamongId);
-            this.commitStudentChange(studentId, next);
-        } else {
-            this.moveStudent(studentId, sourcePamongId, targetPamongId);
-        }
+        this.moveStudent(studentId, sourcePamongId, targetPamongId);
         this.elements.actionDialog.close();
     }
 
@@ -687,6 +679,7 @@ class PamongAssignmentBoard {
                     students: changes.map((change) => ({
                         siswa_id: change.studentId,
                         pamong_ids: change.pamongIds,
+                        expected_pamong_ids: Array.from(this.initialAssignments.get(change.studentId)),
                     })),
                 }),
             });

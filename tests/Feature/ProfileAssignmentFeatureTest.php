@@ -71,9 +71,12 @@ class ProfileAssignmentFeatureTest extends TestCase
 
         $dashboard = $this->actingAs($pamong)->get(route('dashboard'));
 
+        // Sejak commit "Portal Pamong & Pengurus", dashboard pamong tidak lagi
+        // menempelkan kartu QR (data-dashboard-qr) langsung; QR dipindah ke
+        // halaman pamong-presensi dan dashboard hanya menautkannya.
         $dashboard->assertOk()
-            ->assertSee('data-dashboard-qr', false)
-            ->assertSee('barcode-presensi-pamong-tester.png', false)
+            ->assertSee('QR Presensi Saya')
+            ->assertSee(route('pamong-presensi.index'), false)
             ->assertSee('Perbarui Data Penempatan')
             ->assertSee('Sawah Dalam 1')
             ->assertSee('Pakulonan');
@@ -110,12 +113,17 @@ class ProfileAssignmentFeatureTest extends TestCase
         $response->assertOk();
         $labels = collect($response->json('group_summary'))->pluck('label')->all();
 
+        // 4 kelompok aktif tetap urut di depan; bucket "Belum Ada Data Kelompok"
+        // ditambahkan sengaja oleh AttendanceOverviewService::groupOptions()
+        // agar siswa tanpa kelompok tidak hilang dari rekap.
         $this->assertSame([
             'Sawah Dalam 1',
             'Sawah Dalam 2',
             'Panunggangan Utara',
             'Pakulonan',
-        ], $labels);
+        ], array_slice($labels, 0, 4));
+
+        $this->assertSame(['Belum Ada Data Kelompok'], array_slice($labels, 4));
 
         $this->assertCount(4, Siswa::kelompokOptions());
     }

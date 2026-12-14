@@ -7,10 +7,12 @@ use App\DTOs\ScanQrDTO;
 use App\DTOs\StatisticsFilterDTO;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Presensi\ScanQrRequest;
-use App\Http\Requests\Presensi\StorePresensiRequest;
+use App\Http\Requests\Presensi\StoreApiPresensiRequest;
 use App\Http\Requests\Presensi\UpdatePresensiRequest;
 use App\Http\Resources\PresensiResource;
 use App\Models\Presensi;
+use App\Models\Siswa;
+use App\Models\User;
 use App\Services\Contracts\PresensiServiceInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -158,10 +160,71 @@ class PresensiController extends Controller
     }
 
     /**
+     * List eligible students for manual attendance entry.
+     */
+    public function manualStudents(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->canCreateApiManualAttendance(), 403);
+
+        $filters = $request->validate([
+            'page' => ['sometimes', 'required', 'integer', 'min:1', 'max:1000000'],
+            'per_page' => ['sometimes', 'required', 'integer', 'min:1', 'max:100'],
+            'search' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        $query = Siswa::query()->active()->forManualAttendance($user);
+        $search = trim($filters['search'] ?? '');
+
+        if ($search !== '') {
+            // Bind the search value and treat LIKE metacharacters as literal input.
+            $pattern = '%'.strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $query->where(function ($query) use ($pattern) {
+                $query->whereRaw("nama LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("nis LIKE ? ESCAPE '!'", [$pattern]);
+            });
+        }
+
+        $students = $query->orderBy('nama')->orderBy('id')->paginate(
+            (int) ($filters['per_page'] ?? 20),
+            ['id', 'nama', 'nis'],
+            'page',
+            (int) ($filters['page'] ?? 1),
+        );
+
+        return response()->json([
+            'data' => $students->getCollection()->map(fn (Siswa $student) => [
+                'id' => $student->id,
+                'nama' => $student->nama,
+                'nis' => $student->nis,
+            ]),
+            'meta' => [
+                'current_page' => $students->currentPage(),
+                'last_page' => $students->lastPage(),
+                'per_page' => $students->perPage(),
+                'total' => $students->total(),
+            ],
+        ]);
+    }
+
+    /**
      * Manual attendance entry.
      */
-    public function store(StorePresensiRequest $request): JsonResponse
+    public function store(StoreApiPresensiRequest $request): JsonResponse
     {
+        $siswa = Siswa::query()->findOrFail($request->validated('siswa_id'));
+
+        abort_unless($request->user()->canRecordManualAttendanceFor($siswa), 403,
+            'Anda hanya dapat mengisi presensi siswa binaan.');
+
+        if (! $siswa->isActive()) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Validation failed',
+                'errors' => ['siswa_id' => ['Presensi baru hanya dapat dicatat untuk siswa berstatus Aktif.']],
+            ], 422);
+        }
+
         $dto = RecordAttendanceDTO::fromRequest($request);
         $presensi = $this->presensiService->recordAttendance($dto);
         $presensi->load(['siswa', 'verifier:id,username']);

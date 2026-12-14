@@ -53,7 +53,7 @@ class AppDownloadController extends Controller
     /** Kirim berkas APK dengan header yang membuat Android menawarkan install. */
     public function apk(Request $request): BinaryFileResponse|StreamedResponse|Response
     {
-        $release = $this->latestRelease();
+        $release = $this->latestRelease($request->query->all()['abi'] ?? null);
 
         if ($release === null) {
             return response()->view('public.download-app-missing', [
@@ -82,15 +82,16 @@ class AppDownloadController extends Controller
             'Content-Length' => (string) $release['size'],
             'Cache-Control' => 'no-store, max-age=0',
             'X-Apk-Sha256' => $release['sha256'],
+            'X-Apk-Abi' => $release['abi'],
         ]);
     }
 
     /**
      * Metadata rilis terbaru, atau null bila belum ada APK yang diunggah.
      *
-     * @return array{path:string,file:string,version_name:string,version_code:string,size:int,sha256:string,released_at:Carbon,notes:array<int,string>}|null
+     * @return array{path:string,file:string,abi:string,version_name:string,version_code:string,size:int,sha256:string,released_at:Carbon,notes:array<int,string>}|null
      */
-    protected function latestRelease(): ?array
+    protected function latestRelease(mixed $preferred = null): ?array
     {
         $dir = (string) config('app_download.dir');
 
@@ -111,7 +112,10 @@ class AppDownloadController extends Controller
                 // Jangan layani direktori, file tak terbaca, atau symlink yang
                 // lolos dari direktori rilis yang dikonfigurasi.
                 return $realFile !== false
+                    && ! is_link($file)
+                    && preg_match('/^pkgenerus-\d+\.\d+(?:\.\d+)?[-_][1-9]\d*\.apk$/D', basename($file)) === 1
                     && is_file($realFile)
+                    && filesize($realFile) > 0
                     && is_readable($realFile)
                     && str_starts_with($realFile, $realDir.DIRECTORY_SEPARATOR);
             }
@@ -121,8 +125,7 @@ class AppDownloadController extends Controller
             return null;
         }
 
-        // Rilis terbaru = versionCode tertinggi; fallback ke mtime bila nama
-        // berkas tidak memuat versi.
+        // Only root universal files commit a release. Never choose a newer orphan split.
         usort($files, function (string $a, string $b) {
             $va = $this->versionFromFilename($a);
             $vb = $this->versionFromFilename($b);
@@ -137,14 +140,39 @@ class AppDownloadController extends Controller
         $path = $files[0];
         $meta = $this->versionFromFilename($path);
         $notes = $this->notesFor(basename($path), $dir);
+        $abi = 'universal';
+        $hash = null;
+        if (in_array($preferred, ['arm64-v8a', 'armeabi-v7a'], true)) {
+            $variantDir = $realDir.DIRECTORY_SEPARATOR.$preferred;
+            $candidate = $variantDir.DIRECTORY_SEPARATOR.basename($path);
+            $digest = $candidate.'.sha256';
+            if (realpath($variantDir) === $variantDir && ! is_link($variantDir)
+                && realpath($candidate) === $candidate && ! is_link($candidate)
+                && realpath($digest) === $digest && ! is_link($digest)
+                && is_file($candidate) && is_readable($candidate) && filesize($candidate) > 0
+                && is_file($digest) && is_readable($digest) && filesize($digest) <= 66) {
+                $expected = trim((string) file_get_contents($digest));
+                $actual = hash_file('sha256', $candidate);
+                if ($actual !== false && hash_equals($actual, $expected)) {
+                    $abi = $preferred;
+                    $path = $candidate;
+                    $hash = $actual;
+                }
+            }
+        }
+        $hash ??= hash_file('sha256', $path);
+        if ($hash === false) {
+            return null;
+        }
 
         return [
+            'abi' => $abi,
             'path' => $path,
             'file' => basename($path),
             'version_name' => $meta['version_name'],
             'version_code' => $meta['version_code'],
             'size' => (int) filesize($path),
-            'sha256' => hash_file('sha256', $path),
+            'sha256' => $hash,
             'released_at' => Carbon::createFromTimestamp(filemtime($path)),
             'notes' => $notes,
         ];

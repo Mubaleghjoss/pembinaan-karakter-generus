@@ -59,12 +59,8 @@ class AttendanceScheduleController extends Controller
         ]);
         $validated['end_date'] = $validated['end_date'] ?? $validated['start_date'];
 
-        // If setting as active, deactivate others
-        if ($request->is_active) {
-            AttendanceSchedule::where('is_active', true)->update(['is_active' => false]);
-        }
-
-        AttendanceSchedule::create($validated);
+        $validated['is_active'] = $request->boolean('is_active');
+        $this->saveSchedule(new AttendanceSchedule(), $validated);
 
         return redirect()->route('attendance-schedule.index')
             ->with('success', 'Jadwal presensi berhasil dibuat!');
@@ -102,14 +98,7 @@ class AttendanceScheduleController extends Controller
         $validated['is_active'] = $request->boolean('is_active');
         $validated['end_date'] = $validated['end_date'] ?? $validated['start_date'];
 
-        // If setting as active, deactivate others
-        if ($validated['is_active']) {
-            AttendanceSchedule::where('id', '!=', $attendanceSchedule->id)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
-        }
-
-        $attendanceSchedule->update($validated);
+        $this->saveSchedule($attendanceSchedule, $validated);
 
         return redirect()->route('attendance-schedule.index')
             ->with('success', 'Jadwal presensi berhasil diperbarui!');
@@ -120,14 +109,21 @@ class AttendanceScheduleController extends Controller
      */
     public function activate(AttendanceSchedule $attendanceSchedule)
     {
-        // Deactivate all schedules
-        AttendanceSchedule::where('is_active', true)->update(['is_active' => false]);
-
-        // Activate this schedule
-        $attendanceSchedule->update(['is_active' => true]);
+        $this->saveSchedule($attendanceSchedule, ['is_active' => true]);
 
         return redirect()->route('attendance-schedule.index')
             ->with('success', 'Jadwal presensi berhasil diaktifkan!');
+    }
+
+    private function saveSchedule(AttendanceSchedule $schedule, array $changes): void
+    {
+        \Illuminate\Support\Facades\DB::transaction(function () use ($schedule, $changes) {
+            if ($changes['is_active']) {
+                AttendanceSchedule::where('is_active', true)->when($schedule->exists, fn ($q) => $q->whereKeyNot($schedule->id))
+                    ->lockForUpdate()->eachById(fn ($other) => $other->update(['is_active' => false]));
+            }
+            $schedule->fill($changes)->save();
+        });
     }
 
     /**

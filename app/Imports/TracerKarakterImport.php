@@ -47,7 +47,7 @@ class TracerKarakterImport
                     continue;
                 }
                 
-                $siswa = Siswa::where('nis', $nis)->first();
+                $siswa = \App\Support\StudentLoginHistory::forImport($nis);
                 
                 if (!$siswa) {
                     $this->results['failed']++;

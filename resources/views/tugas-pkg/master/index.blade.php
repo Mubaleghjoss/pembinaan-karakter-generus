@@ -77,6 +77,7 @@
                 </div>
                 <form action="{{ route('tugas-pkg.store') }}" method="POST" class="space-y-4">
                     @csrf
+                    @include('tugas-pkg.master.character-link', ['selected' => old('karakter_luhur_id')])
                     <div>
                         <label for="nama" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                             Nama Tugas <span class="text-red-500">*</span>
@@ -282,7 +283,9 @@
                             class="px-3 py-2 pkg-field text-sm md:col-span-2">
                         <select name="status" class="px-3 py-2 pkg-field text-sm">
                             <option value="">Semua Status</option>
-                            <option value="active" {{ request('status') == 'active' ? 'selected' : '' }}>Aktif</option>
+                            <option value="active" @selected(request('status') == 'active')>Aktif</option>
+                    <option value="scheduled" @selected(request('status') == 'scheduled')>Terjadwal</option>
+                    <option value="expired" @selected(request('status') == 'expired')>Selesai / berakhir</option>
                             <option value="inactive" {{ request('status') == 'inactive' ? 'selected' : '' }}>Nonaktif</option>
                         </select>
                         <select name="kategori" class="px-3 py-2 pkg-field text-sm">
@@ -361,12 +364,15 @@
                                 </td>
                                 <td data-label="Nama" class="px-4 py-4 pkg-mobile-main">
                                     <template x-if="!editing">
-                                        <span class="text-sm font-medium text-gray-900 dark:text-white">{{ $item->nama }}</span>
+                                        <span class="text-sm font-medium text-gray-900 dark:text-white">{{ $item->nama }}
+                                            <small class="block">{{ $item->karakterLuhur ? $item->karakterLuhur->nomor.'. '.$item->karakterLuhur->nama : 'Belum ditautkan' }}</small>
+                                        </span>
                                     </template>
                                     <template x-if="editing">
                                         <form action="{{ route('tugas-pkg.update', $item) }}" method="POST" class="space-y-3">
                                             @csrf
                                             @method('PUT')
+                                            @include('tugas-pkg.master.character-link', ['selected' => $item->karakter_luhur_id])
                                             <input type="text" name="nama" value="{{ $item->nama }}" class="w-full px-2 py-1.5 text-sm border rounded dark:bg-gray-700 dark:text-white focus:ring-1 focus:ring-blue-500" required>
                                             <textarea name="deskripsi" rows="2" class="w-full px-2 py-1.5 text-sm border rounded dark:bg-gray-700 dark:text-white focus:ring-1 focus:ring-blue-500">{{ $item->deskripsi }}</textarea>
                                             <div class="grid grid-cols-2 gap-2">
@@ -486,8 +492,8 @@
                                     @endif
                                 </td>
                                 <td data-label="Status" class="px-4 py-4 text-center">
-                                    <span class="pkg-status-badge {{ $item->is_active ? 'pkg-status-success' : 'pkg-status-danger' }}">
-                                        {{ $item->is_active ? 'Aktif' : 'Nonaktif' }}
+                                    <span class="pkg-status-badge {{ $item->master_status === 'active' ? 'pkg-status-success' : 'pkg-status-neutral' }}">
+                                        {{ \App\Models\Karakter::MASTER_STATUSES[$item->master_status] }}
                                     </span>
                                 </td>
                                 <td data-label="Aksi" class="px-4 py-4 text-right pkg-mobile-actions">

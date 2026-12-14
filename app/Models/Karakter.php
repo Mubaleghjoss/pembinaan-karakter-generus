@@ -5,11 +5,31 @@ namespace App\Models;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Karakter extends Model
 {
     use HasFactory;
+
+    public const MASTER_STATUSES = [
+        'active' => 'Aktif', 'scheduled' => 'Terjadwal',
+        'expired' => 'Selesai', 'inactive' => 'Nonaktif',
+    ];
+
+    public function scopeMasterStatus($query, ?string $status = null)
+    {
+        // Expiry wins even after deactivateExpiredTasks clears the active flag.
+        $case = "CASE WHEN DATE(tanggal_selesai) < ? THEN 'expired'
+            WHEN NOT is_active THEN 'inactive'
+            WHEN DATE(tanggal_mulai) > ? THEN 'scheduled' ELSE 'active' END";
+        $today = today()->toDateString();
+        $query->select('karakter.*')->selectRaw("$case AS master_status", [$today, $today]);
+
+        return isset(self::MASTER_STATUSES[$status])
+            ? $query->whereRaw("($case) = ?", [$today, $today, $status])
+            : $query;
+    }
 
     /**
      * The table associated with the model.
@@ -25,6 +45,7 @@ class Karakter extends Model
      */
     protected $fillable = [
         'nama',
+        'karakter_luhur_id',
         'deskripsi',
         'kategori',
         'tanggal_mulai',
@@ -51,6 +72,7 @@ class Karakter extends Model
      */
     protected $casts = [
         'is_active' => 'boolean',
+        'karakter_luhur_id' => 'integer',
         'tanggal_mulai' => 'date',
         'tanggal_selesai' => 'date',
         'poin' => 'integer',
@@ -60,6 +82,11 @@ class Karakter extends Model
         'voice_note_bonus_points' => 'integer',
         'voice_note_max_seconds' => 'integer',
     ];
+
+    public function karakterLuhur(): BelongsTo
+    {
+        return $this->belongsTo(KarakterLuhur::class);
+    }
 
     /**
      * Get the tracer karakter records for this karakter.

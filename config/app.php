@@ -16,6 +16,9 @@ return [
     */
     'env' => env('APP_ENV', 'production'),
 
+    // Only after offline identity history reconciliation and database guard verification.
+    'student_identity_reviewed' => env('STUDENT_IDENTITY_REVIEWED', false),
+
     /*
     |--------------------------------------------------------------------------
     | Application Debug Mode

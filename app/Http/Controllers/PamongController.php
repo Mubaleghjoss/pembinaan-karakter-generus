@@ -271,7 +271,7 @@ class PamongController extends Controller
             'students.*.pamong_ids' => [
                 'present',
                 'array',
-                'max:50',
+                'max:1',
                 function (string $attribute, mixed $value, \Closure $fail): void {
                     if (! is_array($value)) {
                         return;
@@ -288,6 +288,8 @@ class PamongController extends Controller
                 },
             ],
             'students.*.pamong_ids.*' => ['integer', 'exists:users,id'],
+            'students.*.expected_pamong_ids' => ['sometimes', 'array'],
+            'students.*.expected_pamong_ids.*' => ['integer', 'min:1'],
         ]);
 
         try {
@@ -338,23 +340,14 @@ class PamongController extends Controller
             ])->withInput();
         }
 
-        // Add new assignments
-        $toAdd = array_diff($newIds, $currentIds);
-        foreach ($toAdd as $siswaId) {
-            PamongSiswa::updateOrCreate(
-                ['pamong_id' => $pamong->id, 'siswa_id' => $siswaId],
-                ['ended_at' => null, 'ended_by' => null]
-            );
-        }
-
-        // Remove unselected assignments
-        $toRemove = array_diff($currentIds, $newIds);
-        if (!empty($toRemove)) {
-            PamongSiswa::where('pamong_id', $pamong->id)
-                ->whereIn('siswa_id', $toRemove)
-                ->whereNull('ended_at')
-                ->update(['ended_at' => now(), 'ended_by' => auth()->id()]);
-        }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($currentIds, $newIds, $pamong, $request) {
+            $service = app(PamongAssignmentBoardService::class);
+            $ids = array_unique(array_merge($currentIds, $newIds));
+            sort($ids);
+            foreach ($ids as $id) {
+                $service->setPairActive($pamong->id, $id, in_array($id, $newIds), $request->user());
+            }
+        }, 3);
 
         return redirect()->route('pamong.show', $pamong)
             ->with('success', 'Penugasan siswa berhasil diperbarui!');
@@ -370,10 +363,7 @@ class PamongController extends Controller
                 ->with('error', 'Penugasan siswa hanya tersedia untuk akun pamong.');
         }
 
-        PamongSiswa::where('pamong_id', $pamong->id)
-            ->where('siswa_id', $siswa->id)
-            ->whereNull('ended_at')
-            ->update(['ended_at' => now(), 'ended_by' => auth()->id()]);
+        app(PamongAssignmentBoardService::class)->setPairActive($pamong->id, $siswa->id, false, auth()->user());
 
         return back()->with('success', 'Siswa berhasil dihapus dari penugasan!');
     }

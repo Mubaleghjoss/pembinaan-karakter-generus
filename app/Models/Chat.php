@@ -7,6 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Chat extends Model
 {
+    protected static function booted(): void
+    {
+        static::created(fn (self $chat) => app(\App\Services\MobileNotificationService::class)->direct($chat));
+    }
+
     protected $fillable = [
         'sender_siswa_id',
         'sender_user_id',

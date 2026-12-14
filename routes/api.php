@@ -1,6 +1,10 @@
 <?php
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\AdminAccountsController;
+use App\Http\Controllers\Api\AdminBinaanPamongController;
+use App\Http\Controllers\Api\AdminKelompokBinaanController;
+use App\Http\Controllers\Api\AdminMateriController;
 use App\Http\Controllers\Api\BinaanPamongController;
 use App\Http\Controllers\Api\CalendarController;
 use App\Http\Controllers\Api\DashboardController;
@@ -10,16 +14,20 @@ use App\Http\Controllers\Api\KarakterLuhurController;
 use App\Http\Controllers\Api\KelasController;
 use App\Http\Controllers\Api\KelasSekolahController;
 use App\Http\Controllers\Api\MateriController;
+use App\Http\Controllers\Api\MobileChatController;
+use App\Http\Controllers\Api\MobileDeviceTokenController;
 use App\Http\Controllers\Api\MobileServerFeaturesController;
 use App\Http\Controllers\Api\MobileWebBridgeController;
 use App\Http\Controllers\Api\OrtuMonitoringController;
 use App\Http\Controllers\Api\PamongVerifikasiController;
+use App\Http\Controllers\Api\PencapaianPkgController;
 use App\Http\Controllers\Api\PresensiController;
 use App\Http\Controllers\Api\QuranReadingController;
 use App\Http\Controllers\Api\SiswaAuthController;
 use App\Http\Controllers\Api\SiswaController;
 use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\TugasPkgController;
+use App\Http\Controllers\Api\TugasPkgMasterController;
 use App\Http\Controllers\KarakterController;
 use App\Http\Middleware\ValidateSyncKey;
 use Illuminate\Support\Facades\Route;
@@ -97,13 +105,19 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
 
     // ── Sumber data AKTIF pengganti /kelas yang deprecated ───────────────
     // Binaan Pamong (pivot pamong_siswa) dan Kelas Sekolah (siswa.school_grade).
-    // Batas akses per pamong dicek di controller lewat Siswa::scopeForUser,
-    // sama seperti /pamong/verifikasi.
+    // Scope legacy via Siswa::scopeForUser; independent of Kelompok Binaan task review.
     Route::middleware(['role.permission:manage_students,view_students'])->group(function () {
         Route::get('/binaan-pamong', [BinaanPamongController::class, 'index']);
         Route::get('/binaan-pamong/{pamong}/siswa', [BinaanPamongController::class, 'siswa']);
         Route::get('/kelas-sekolah', [KelasSekolahController::class, 'index']);
         Route::get('/kelas-sekolah/{kode}/siswa', [KelasSekolahController::class, 'siswa']);
+    });
+
+    // Editing the existing Binaan Pamong roster; controller requires an active admin User.
+    Route::prefix('admin/binaan-pamong')->controller(AdminBinaanPamongController::class)->group(function () {
+        Route::get('/lookup/pamong', 'pamong');
+        Route::get('/{pamong}/lookup/siswa', 'siswa')->whereNumber('pamong');
+        Route::patch('/{pamong}/siswa', 'update')->whereNumber('pamong');
     });
 
     // Attendance management
@@ -112,8 +126,11 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
         Route::get('/presensi/statistics', [PresensiController::class, 'statistics']);
     });
 
+    // Manual entry and its picker use the same create and student-scope permissions.
+    Route::post('/presensi', [PresensiController::class, 'store']);
+    Route::get('/presensi/manual-students', [PresensiController::class, 'manualStudents']);
+
     Route::middleware(['role.permission:manage_attendance'])->group(function () {
-        Route::post('/presensi', [PresensiController::class, 'store']);
         Route::put('/presensi/{presensi}', [PresensiController::class, 'update']);
         Route::post('/presensi/{presensi}/verify', [PresensiController::class, 'verify']);
     });
@@ -134,6 +151,38 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::get('/materi/folders', [MateriController::class, 'folders']);
     Route::get('/materi/{materi}', [MateriController::class, 'show']);
 
+    Route::prefix('admin')->controller(AdminAccountsController::class)->group(function () {
+        Route::get('capabilities', 'capabilities');
+        Route::prefix('accounts/{role}')->where(['role' => 'pamong|siswa|ortu', 'id' => '[0-9]+'])->group(function () {
+            Route::get('/', 'index');
+            Route::patch('{id}', 'rename')->middleware('throttle:30,1,account-rename:');
+            Route::post('{id}/reset-password', 'resetPassword')->middleware('throttle:10,1,account-reset:');
+        });
+    });
+
+    // Pengelolaan materi khusus admin aktif; otorisasi diperiksa controller.
+    Route::post('/admin/materi/{materi}/pdf', [AdminMateriController::class, 'replacePdf'])->whereNumber('materi');
+    Route::get('/admin/materi/folders', [AdminMateriController::class, 'folders']);
+    Route::post('/admin/materi/folders', [AdminMateriController::class, 'storeFolder']);
+    Route::put('/admin/materi/folders/{folder}', [AdminMateriController::class, 'updateFolder']);
+    Route::delete('/admin/materi/folders/{folder}', [AdminMateriController::class, 'destroyFolder']);
+    // Keep the web materi.* route names available for RPP forms and redirects.
+    Route::name('api.admin.')->group(function () {
+        Route::apiResource('/admin/materi', AdminMateriController::class);
+    });
+
+    // Doa tersedia bagi pengguna masuk; perubahan hanya untuk admin aktif.
+    Route::apiResource('doa', \App\Http\Controllers\Api\DoaController::class);
+
+    // Master tugas PKG: controller requires an active admin User.
+    Route::get('/admin/tugas-pkg/master', [TugasPkgMasterController::class, 'index']);
+    Route::post('/admin/tugas-pkg/master', [TugasPkgMasterController::class, 'store']);
+    Route::match(['put', 'patch'], '/admin/tugas-pkg/master/{karakter}', [TugasPkgMasterController::class, 'update']);
+    Route::patch('/admin/tugas-pkg/master/{karakter}/details', [TugasPkgMasterController::class, 'editDetails']);
+
+    // Pencapaian pribadi: cakupan diambil dari akun siswa/ortu, bukan parameter.
+    Route::get('/pencapaian-pkg', PencapaianPkgController::class);
+
     // Tugas PKG (siswa mengerjakan, ortu berkomentar)
     Route::get('/tugas-pkg', [TugasPkgController::class, 'index']);
     Route::get('/tugas-pkg/summary', [TugasPkgController::class, 'summary']);
@@ -141,9 +190,20 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::post('/tugas-pkg/{karakter}/submit', [TugasPkgController::class, 'submit']);
     Route::post('/tugas-pkg/checklist/{checklist}/comment', [TugasPkgController::class, 'comment']);
 
-    // Verifikasi tugas PKG oleh pamong/admin (token model User).
-    // Batas akses siswa binaan dicek di controller, bukan middleware role,
-    // karena pamong perlu lolos permission umum lalu difilter per siswa.
+    // Kelompok Binaan — all routes require an active admin User.
+    Route::prefix('admin/kelompok-binaan')->controller(AdminKelompokBinaanController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::post('/', 'store');
+        Route::get('/lookup/pamong', 'pamong');
+        Route::get('/lookup/siswa', 'siswa');
+        Route::patch('/{kelompok}', 'update')->whereNumber('kelompok');
+        Route::post('/{kelompok}/archive', 'archive')->whereNumber('kelompok');
+        Route::get('/{kelompok}/anggota', 'members')->whereNumber('kelompok');
+        Route::put('/{kelompok}/anggota', 'assign')->whereNumber('kelompok');
+        Route::delete('/{kelompok}/anggota/{siswa}', 'remove')->whereNumber(['kelompok', 'siswa']);
+    });
+
+    // Verifikasi tugas PKG: active admin or current primary pamong only.
     Route::get('/pamong/verifikasi', [PamongVerifikasiController::class, 'index']);
     Route::post('/pamong/verifikasi/bulk', [PamongVerifikasiController::class, 'bulkVerify']);
     Route::post('/pamong/verifikasi/{checklist}', [PamongVerifikasiController::class, 'verify']);
@@ -180,6 +240,43 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::get('/game/arcade/kata', [GameController::class, 'arcadeKata']);
     Route::post('/game/arcade/skor', [GameController::class, 'simpanSkorArcade']);
     Route::get('/game/arcade/leaderboard', [GameController::class, 'arcadeLeaderboard']);
+
+    Route::name('mobile.announcements.')->group(__DIR__.'/announcements.php');
+    Route::prefix('announcements')->controller(\App\Http\Controllers\AnnouncementController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::get('/unread-count', 'unread');
+        Route::post('/read-all', 'read');
+        Route::get('/{id}', 'detail')->whereNumber('id');
+        Route::post('/{id}/read', 'read')->whereNumber('id');
+        Route::get('/{id}/files/{kind}', 'file')->whereNumber('id')->whereIn('kind', ['image', 'pdf']);
+    });
+
+    Route::get('/notifications/context/{type}/{id}', \App\Http\Controllers\Api\MobileScheduleContextController::class)
+        ->whereIn('type', ['attendance_record', 'attendance_schedule', 'teaching_period', 'rpp'])
+        ->where('id', '[1-9][0-9]{0,18}');
+
+    Route::prefix('notifications')->controller(\App\Http\Controllers\Api\MobileNotificationController::class)->group(function () {
+        Route::get('/', 'index');
+        Route::get('/unread-count', 'unread');
+        Route::post('/read-all', 'read');
+        Route::post('/{id}/read', 'read')->whereNumber('id');
+        Route::delete('/{id}', 'destroy')->whereNumber('id');
+        Route::match(['GET', 'PUT', 'PATCH'], '/preferences', 'preferences');
+        Route::get('/{id}', 'show')->whereNumber('id');
+    });
+
+    // FCM device token. Token hanya boleh dikelola oleh pemilik sesi.
+    Route::post('/mobile/device-token', [MobileDeviceTokenController::class, 'store']);
+    Route::delete('/mobile/device-token', [MobileDeviceTokenController::class, 'destroy']);
+
+    // Chat native mobile. Otorisasi kontak tetap dibatasi controller.
+    Route::middleware('abilities:mobile-chat')->group(function () {
+        Route::get('/mobile/chat/contacts', [MobileChatController::class, 'contacts']);
+        Route::get('/mobile/chat/messages', [MobileChatController::class, 'messages']);
+        Route::get('/mobile/chat/groups/{id}/messages', [MobileChatController::class, 'groupMessages'])->whereNumber('id');
+        Route::post('/mobile/chat/messages/read', [MobileChatController::class, 'markRead']);
+        Route::post('/mobile/chat/messages', [MobileChatController::class, 'send']);
+    });
 
     // Dashboard mobile untuk 10 fitur server tambahan. Semua angka/item dibaca
     // dari database Laravel, bukan data statis di aplikasi.

@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\PamongActivityLog;
 use App\Models\SiswaKarakterChecklist;
 use App\Models\User;
+use App\Services\KelompokBinaanReview;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,11 +15,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * API v1 — verifikasi tugas PKG oleh pamong.
  *
- * Padanan `SiswaKarakterController::verificationIndex/verify/unverify` di web,
- * dengan aturan akses yang sama:
- *   - pamong (role teacher) hanya boleh menyentuh siswa yang di-assign
- *     kepadanya (`PamongSiswa` aktif);
- *   - admin / pkg_manager / staff boleh semua siswa.
+ * Hanya admin aktif atau pamong utama kelompok binaan aktif.
  *
  * Poin diberikan lewat trait AwardsChecklistPoints supaya identik dengan web.
  */
@@ -41,11 +38,9 @@ class PamongVerifikasiController extends Controller
 
         $query = SiswaKarakterChecklist::query()
             ->with(['siswa:id,nama,nis,kelas_id', 'siswa.kelas:id,nama', 'karakter', 'verifier:id,name'])
-            ->orderByDesc('checked_at');
+            ->orderByDesc('checked_at')->orderByDesc('id');
 
-        if ($ids = $this->restrictedSiswaIds($user)) {
-            $query->whereIn('siswa_id', $ids);
-        }
+        KelompokBinaanReview::scope($query, $user);
 
         if ($status === 'verified') {
             $query->verified();
@@ -71,10 +66,7 @@ class PamongVerifikasiController extends Controller
 
         $page = $query->paginate($perPage);
 
-        $statsQuery = SiswaKarakterChecklist::query();
-        if ($ids = $this->restrictedSiswaIds($user)) {
-            $statsQuery->whereIn('siswa_id', $ids);
-        }
+        $statsQuery = KelompokBinaanReview::scope(SiswaKarakterChecklist::query(), $user);
         $stats = $statsQuery
             ->selectRaw('SUM(CASE WHEN verified_at IS NOT NULL THEN 1 ELSE 0 END) as verified')
             ->selectRaw('SUM(CASE WHEN verified_at IS NULL THEN 1 ELSE 0 END) as unverified')
@@ -108,33 +100,24 @@ class PamongVerifikasiController extends Controller
             return $this->forbiddenNonStaff();
         }
 
-        if (! $this->canTouch($user, $checklist)) {
-            return $this->forbiddenNotAssigned();
-        }
-
         $data = $request->validate([
             'notes' => 'nullable|string|max:500',
         ]);
 
-        if ($checklist->verified_at !== null) {
+        [$code, $checklist, $poin] = $this->transition($user, $checklist->id, $data['notes'] ?? null);
+        if ($code === 'ALREADY_VERIFIED') {
             return response()->json([
                 'success' => false,
                 'error' => 'Conflict',
                 'message' => 'Tugas ini sudah diverifikasi',
                 'code' => 'ALREADY_VERIFIED',
-                'data' => $this->payload($checklist->fresh(['siswa', 'karakter', 'verifier'])),
+                'data' => $this->payload($checklist),
             ], 409);
         }
 
-        $poin = DB::transaction(function () use ($checklist, $user, $data) {
-            $checklist->update([
-                'verified_by' => $user->id,
-                'verified_at' => now(),
-                'notes' => $data['notes'] ?? null,
-            ]);
-
-            return $this->awardVerificationPoints($checklist->fresh(['siswa', 'karakter']));
-        });
+        if ($code !== null) {
+            return $this->transitionError($code);
+        }
 
         $this->logActivity(
             $user,
@@ -147,7 +130,7 @@ class PamongVerifikasiController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Tugas berhasil diverifikasi. +'.$poin.' poin diberikan.',
-            'data' => $this->payload($checklist->fresh(['siswa', 'karakter', 'verifier'])),
+            'data' => $this->payload($checklist),
             'meta' => ['poin_diberikan' => $poin],
         ]);
     }
@@ -155,10 +138,7 @@ class PamongVerifikasiController extends Controller
     /**
      * Batalkan verifikasi (poin ditarik kembali).
      *
-     * Catatan penting: berbeda dari web, endpoint ini TIDAK menghapus berkas
-     * bukti (`clearStoredEvidenceFiles`). Penghapusan berkas tidak bisa
-     * dibatalkan, jadi tindakan destruktif itu tetap dilakukan lewat web
-     * di mana pamong melihat buktinya lebih dulu.
+     * Endpoint ini tidak menghapus berkas bukti.
      */
     public function unverify(Request $request, SiswaKarakterChecklist $checklist): JsonResponse
     {
@@ -167,15 +147,12 @@ class PamongVerifikasiController extends Controller
             return $this->forbiddenNonStaff();
         }
 
-        if (! $this->canTouch($user, $checklist)) {
-            return $this->forbiddenNotAssigned();
-        }
-
         $data = $request->validate([
             'reason' => 'required|string|min:5|max:500',
         ]);
 
-        if ($checklist->verified_at === null) {
+        [$code, $checklist, $poin] = $this->transition($user, $checklist->id, null, $data['reason']);
+        if ($code === 'NOT_VERIFIED') {
             return response()->json([
                 'success' => false,
                 'error' => 'Conflict',
@@ -184,21 +161,9 @@ class PamongVerifikasiController extends Controller
             ], 409);
         }
 
-        $poin = DB::transaction(function () use ($checklist, $data, $user) {
-            $ditarik = $this->reverseVerificationPoints(
-                $checklist->fresh(['siswa', 'karakter']),
-                $data['reason'],
-                $user->username ?? $user->name ?? 'Pamong'
-            );
-
-            $checklist->update([
-                'verified_by' => null,
-                'verified_at' => null,
-                'notes' => null,
-            ]);
-
-            return $ditarik;
-        });
+        if ($code !== null) {
+            return $this->transitionError($code);
+        }
 
         $this->logActivity(
             $user,
@@ -211,8 +176,8 @@ class PamongVerifikasiController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Verifikasi dibatalkan. '.$poin.' poin ditarik kembali. '
-                .'Berkas bukti tetap disimpan — hapus lewat web bila perlu.',
-            'data' => $this->payload($checklist->fresh(['siswa', 'karakter'])),
+                .'Berkas bukti tetap disimpan.',
+            'data' => $this->payload($checklist),
             'meta' => ['poin_ditarik' => $poin],
         ]);
     }
@@ -232,7 +197,7 @@ class PamongVerifikasiController extends Controller
 
         $data = $request->validate([
             'ids' => 'required|array|min:1|max:50',
-            'ids.*' => 'integer',
+            'ids.*' => 'integer|min:1',
             'notes' => 'nullable|string|max:500',
         ]);
 
@@ -240,36 +205,16 @@ class PamongVerifikasiController extends Controller
         $gagal = [];
         $totalPoin = 0;
 
-        foreach ($data['ids'] as $id) {
-            $checklist = SiswaKarakterChecklist::with(['siswa', 'karakter'])->find($id);
-
-            if (! $checklist) {
-                $gagal[] = ['id' => $id, 'alasan' => 'Data tidak ditemukan'];
-
-                continue;
-            }
-
-            if (! $this->canTouch($user, $checklist)) {
-                $gagal[] = ['id' => $id, 'alasan' => 'Siswa bukan binaan Anda'];
+        foreach (array_unique(array_map('intval', $data['ids'])) as $id) {
+            [$code, , $poin] = $this->transition($user, $id, $data['notes'] ?? null);
+            if ($code !== null) {
+                $gagal[] = ['id' => $id, 'alasan' => match ($code) {
+                    'ALREADY_VERIFIED' => 'Sudah diverifikasi',
+                    default => 'Data tidak ditemukan atau di luar binaan Anda',
+                }];
 
                 continue;
             }
-
-            if ($checklist->verified_at !== null) {
-                $gagal[] = ['id' => $id, 'alasan' => 'Sudah diverifikasi'];
-
-                continue;
-            }
-
-            $poin = DB::transaction(function () use ($checklist, $user, $data) {
-                $checklist->update([
-                    'verified_by' => $user->id,
-                    'verified_at' => now(),
-                    'notes' => $data['notes'] ?? null,
-                ]);
-
-                return $this->awardVerificationPoints($checklist->fresh(['siswa', 'karakter']));
-            });
 
             $totalPoin += $poin;
             $berhasil[] = ['id' => $id, 'poin' => $poin];
@@ -299,24 +244,57 @@ class PamongVerifikasiController extends Controller
     {
         $user = $request->user();
 
-        return $user instanceof User ? $user : null;
+        return $user instanceof User && KelompokBinaanReview::allows($user) ? $user : null;
     }
 
-    /**
-     * Batasan siswa untuk pamong; null berarti tanpa batas.
-     *
-     * @return array<int, int>|null
-     */
-    private function restrictedSiswaIds(User $user): ?array
+    private function transition(User $user, int $id, ?string $notes, ?string $reason = null): array
     {
-        return $user->isTeacher() ? $user->getAssignedSiswaIds() : null;
+        $studentId = SiswaKarakterChecklist::query()->whereKey($id)->value('siswa_id');
+        if ($studentId === null) {
+            return ['NOT_FOUND', null, 0];
+        }
+
+        return DB::transaction(function () use ($user, $id, $studentId, $notes, $reason) {
+            if (! KelompokBinaanReview::lockStudentAndCheck($user, $studentId)) {
+                return ['SISWA_NOT_ASSIGNED', null, 0];
+            }
+
+            $checklist = SiswaKarakterChecklist::query()->where('siswa_id', $studentId)->lockForUpdate()->find($id);
+            if (! $checklist) {
+                return ['NOT_FOUND', null, 0];
+            }
+            $checklist->load(['siswa.kelas', 'karakter', 'verifier']);
+
+            if ($reason === null) {
+                if ($checklist->verified_at !== null) {
+                    return ['ALREADY_VERIFIED', $checklist, 0];
+                }
+                $checklist->update(['verified_by' => $user->id, 'verified_at' => now(), 'notes' => $notes]);
+                $checklist->setRelation('verifier', $user);
+                $points = $this->awardVerificationPoints($checklist);
+            } else {
+                if ($checklist->verified_at === null) {
+                    return ['NOT_VERIFIED', $checklist, 0];
+                }
+                if (! KelompokBinaanReview::canUndo($user, $checklist)) {
+                    return ['HISTORICAL_VERIFICATION', null, 0];
+                }
+                $points = $this->reverseVerificationPoints($checklist, $reason, $user->username ?? $user->name ?? 'Pamong');
+                $checklist->update(['verified_by' => null, 'verified_at' => null, 'notes' => null]);
+                $checklist->setRelation('verifier', null);
+            }
+
+            return [null, $checklist, $points];
+        }, 3);
     }
 
-    private function canTouch(User $user, SiswaKarakterChecklist $checklist): bool
+    private function transitionError(string $code): JsonResponse
     {
-        $ids = $this->restrictedSiswaIds($user);
-
-        return $ids === null || in_array($checklist->siswa_id, $ids, true);
+        return match ($code) {
+            'NOT_FOUND' => response()->json(['success' => false, 'message' => 'Tugas tidak ditemukan', 'code' => $code], 404),
+            'HISTORICAL_VERIFICATION' => response()->json(['success' => false, 'message' => 'Hanya admin atau pamong yang memverifikasi tugas ini yang dapat membatalkannya', 'code' => $code], 403),
+            default => $this->forbiddenNotAssigned(),
+        };
     }
 
     private function logActivity(User $user, Request $request, string $description, array $metadata): void

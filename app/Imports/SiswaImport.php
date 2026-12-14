@@ -48,7 +48,7 @@ class SiswaImport
 
             try {
                 $data = $this->mapRowToData($row, $headerLower);
-                $this->validateAndCreate($data, $rowNumber, $photoMap);
+                \Illuminate\Support\Facades\DB::transaction(fn () => $this->validateAndCreate($data, $rowNumber, $photoMap));
             } catch (\Exception $e) {
                 $this->errors[] = "Baris {$rowNumber}: " . $e->getMessage();
                 $this->failedCount++;
@@ -154,19 +154,25 @@ class SiswaImport
         }
 
         // Check if NIS already exists
-        if (Siswa::where('nis', $data['nis'])->exists()) {
+        if (\App\Support\StudentLoginHistory::reserved('nis', $data['nis']) !== null || Siswa::where('nis', $data['nis'])->exists()) {
             throw new \Exception("NIS {$data['nis']} sudah terdaftar");
         }
 
         $pamongUsernames = collect(preg_split('/[,;\n]+/', (string) ($data['pamong_usernames'] ?? '')))
             ->map(fn ($username) => trim($username))->filter()->unique()->values();
+        if ($pamongUsernames->count() > 1) {
+            throw new \Exception('Pilih hanya satu username Pamong untuk setiap Generus.');
+        }
         $pamong = collect();
         if ($pamongUsernames->isNotEmpty()) {
             $pamong = User::query()
                 ->whereIn('username', $pamongUsernames)
                 ->where('status', 'active')
                 ->whereHas('role', fn ($query) => $query->where('name', User::ROLE_TEACHER))
-                ->get(['id', 'username']);
+                ->lockForUpdate()->get(['id', 'username']);
+            if ($pamong->count() > 1) {
+                throw new \Exception('Username Pamong tidak unik.');
+            }
             $missing = $pamongUsernames->diff($pamong->pluck('username'));
             if ($missing->isNotEmpty()) {
                 throw new \Exception('Username Pamong tidak ditemukan/aktif: ' . $missing->implode(', '));

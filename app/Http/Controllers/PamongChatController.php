@@ -234,11 +234,12 @@ class PamongChatController extends Controller
 
         $now = now();
         $sentCount = 0;
+        $event = 'chat-broadcast:'.\Illuminate\Support\Str::uuid();
 
         $this->visibleSiswaQuery($user)
             ->select('id')
             ->orderBy('id')
-            ->chunk(500, function ($siswaChunk) use ($user, $request, $messageType, $attachmentPath, $now, &$sentCount) {
+            ->chunk(500, function ($siswaChunk) use ($user, $request, $messageType, $attachmentPath, $now, $event, &$sentCount) {
                 $payload = $siswaChunk->map(function ($siswa) use ($user, $request, $messageType, $attachmentPath, $now) {
                     return [
                         'sender_user_id' => $user->id,
@@ -253,6 +254,10 @@ class PamongChatController extends Controller
 
                 if (! empty($payload)) {
                     Chat::insert($payload);
+                    app(\App\Services\MobileNotificationService::class)->enqueueMany(
+                        $siswaChunk->map(fn ($s) => ['siswa', $s->id])->all(), $event, 'chat',
+                        'Pesan baru', 'Buka aplikasi untuk membaca pesan.', '/chat'
+                    );
                     $sentCount += count($payload);
                 }
             });

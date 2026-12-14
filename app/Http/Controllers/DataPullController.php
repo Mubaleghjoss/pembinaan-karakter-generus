@@ -298,6 +298,9 @@ class DataPullController extends Controller
             }
 
             $serverData = $payload['data'] ?? [];
+            if (isset($serverData['siswa']) && Schema::hasTable('student_login_history')) {
+                return back()->with('error', 'Sinkronisasi penggantian siswa diblokir untuk menjaga riwayat identitas.');
+            }
             $serverMeta = $payload['meta'] ?? [];
             $preservedSettingRows = $this->getPreservedLocalSettings();
             $preservedThemeMedia = [];
@@ -337,7 +340,38 @@ class DataPullController extends Controller
                             $rows = $this->preserveLocalRows($table, $rows, $preservedSettingRows, $preservedThemeMedia);
                             $rows = $this->filterRowsForLocalTable($table, $rows);
 
-                            DB::table($table)->delete();
+                            if ($table === 'pamong_siswa') {
+                                // Full restore must not erase local history or implicitly transfer ownership.
+                                DB::table('siswa')->orderBy('id')->lockForUpdate()->pluck('id');
+                                $incoming = collect($rows)->keyBy('id');
+                                foreach (DB::table($table)->lockForUpdate()->get() as $local) {
+                                    $remote = $incoming->get($local->id);
+                                    foreach (['pamong_id', 'siswa_id', 'created_at', 'ended_at', 'ended_by'] as $key) {
+                                        if (! $remote || ($remote[$key] ?? null) != ($local->$key ?? null)) {
+                                            throw new \RuntimeException('Riwayat binaan lokal berbeda. Rekonsiliasi sebelum menarik data.');
+                                        }
+                                    }
+                                }
+                                $active = collect($rows)->filter(fn ($row) => empty($row['ended_at']));
+                                if ($active->pluck('siswa_id')->duplicates()->isNotEmpty()) {
+                                    throw new \RuntimeException('Data sumber berisi binaan ganda.');
+                                }
+                                if (Schema::hasTable('kelompok_binaan_anggota')) {
+                                    $owners = $active->pluck('pamong_id', 'siswa_id');
+                                    $groups = DB::table('kelompok_binaan_anggota as a')
+                                        ->join('kelompok_binaan as k', 'k.id', '=', 'a.kelompok_binaan_id')
+                                        ->whereNull('k.archived_at')->lockForUpdate()->get(['a.siswa_id', 'k.pamong_id']);
+                                    foreach ($groups as $group) {
+                                        if ($owners->has($group->siswa_id) && $owners[$group->siswa_id] != $group->pamong_id) {
+                                            throw new \RuntimeException('Pamong berbeda dari kelompok binaan lokal.');
+                                        }
+                                    }
+                                }
+                                $existing = DB::table($table)->pluck('id');
+                                $rows = $incoming->except($existing->all())->values()->all();
+                            } else {
+                                DB::table($table)->delete();
+                            }
 
                             if (!empty($rows)) {
                                 foreach (array_chunk($rows, 100) as $chunk) {

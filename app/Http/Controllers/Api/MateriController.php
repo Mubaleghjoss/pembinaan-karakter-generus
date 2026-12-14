@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Materi;
 use App\Models\MateriFolder;
+use App\Support\MateriFolderTree;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -24,7 +25,17 @@ class MateriController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        $request->validate(['group' => 'sometimes|in:PKG,PPG']);
         $query = Materi::query()->with('folder')->where('is_active', true);
+        if ($request->filled('group')) {
+            $ids = app(MateriFolderTree::class)->groupIds($request->input('group'));
+            $query->where(function ($q) use ($ids, $request) {
+                $q->whereIn('materi_folder_id', $ids);
+                if ($request->input('group') === 'PKG') {
+                    $q->orWhereNull('materi_folder_id');
+                }
+            });
+        }
 
         if ($request->filled('search')) {
             $search = $request->string('search')->toString();
@@ -63,9 +74,15 @@ class MateriController extends Controller
     /**
      * Folder materi (untuk filter di aplikasi).
      */
-    public function folders(): JsonResponse
+    public function folders(Request $request): JsonResponse
     {
+        $request->validate(['group' => 'sometimes|in:PKG,PPG']);
+        $ids = null;
+        if ($request->filled('group')) {
+            $ids = app(MateriFolderTree::class)->groupIds($request->input('group'));
+        }
         $folders = MateriFolder::query()
+            ->when($ids !== null, fn ($query) => $query->whereIn('id', $ids))
             ->where('is_active', true)
             ->orderBy('sort_order')
             ->orderBy('name')

@@ -65,6 +65,13 @@ class SiswaKarakterChecklist extends Model
 
     protected static function booted(): void
     {
+        static::creating(function (self $checklist) {
+            // All submission paths (including staff-created verified work).
+            // Never take this ID from a student or recompute on verification.
+            $checklist->karakter_luhur_snapshot_id = Karakter::query()
+                ->whereKey($checklist->karakter_id)->value('karakter_luhur_id');
+        });
+
         static::deleting(function (self $checklist) {
             if ($checklist->isForceDeleting() && $checklist->proof_path) {
                 Storage::disk('public')->delete($checklist->proof_path);
