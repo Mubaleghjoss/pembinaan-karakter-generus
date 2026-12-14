@@ -1,5 +1,12 @@
 # Agent Rules
 
+## Rilis bersama Hermes VPS dan lokal
+
+- Hermes VPS mengembangkan web/API dari workspace terpisah; Hermes lokal mengembangkan Android dan integrasi API. Jangan edit release aktif. Periksa status dan fetch kedua branch sebelum kerja; lindungi perubahan lokal, tanpa force push/reset. Gunakan GitHub sebagai sumber versi bersama.
+- Push staging setelah persetujuan: kode saja, CI web tanpa APK. Jangan menganggap CI hijau berarti server staging telah diperbarui. Gunakan target staging tersendiri; jangan arahkan job production ke staging. Catat SHA web dan jika relevan SHA Android serta hasil smoke test.
+- Lokal, staging, produksi memakai database, storage, sesi, antrean dan token terpisah. Tidak ada sinkronisasi isi saat deploy. Refresh staging hanya atas permintaan eksplisit setelah backup dan sanitasi. Migrasi ditinjau terpisah; jangan melakukan reset/seed ulang. Batasi push staging ke perangkat yang disetujui.
+- Produksi hanya setelah persetujuan pemilik untuk versi teruji, cek kompatibilitas APK lama, backup DB/storage/release yang dapat dipulihkan serta rollback. Promosikan SHA teruji ke main; jika isi berubah, uji ulang. Dispatch manual pada main dengan SHA lengkap. Periksa health check, scheduler dan hasil rilis. Jangan cetak rahasia.
+
 Panduan ini wajib diikuti saat menambah atau mengubah fitur di repo ini. Tujuannya: UI konsisten, performa tetap aman, dan source lebih mudah dirawat.
 
 ## 1. Prinsip Umum
