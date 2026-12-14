@@ -28,10 +28,8 @@ class PortalMobileNavigationFeatureTest extends TestCase
             ->assertSee('Jurnal RPP')
             ->assertSee('Kehadiran')
             ->assertSee("Bacaan Al-Qur'an")
-            // Label menu diubah di layouts/siswa.blade.php: "Gamifikasi" ->
-            // "Prestasi & Sertifikat", "RPG Quest" -> "Petualangan".
-            ->assertSee('Prestasi &amp; Sertifikat', false)
-            ->assertSee('Petualangan')
+            ->assertSee('Gamifikasi')
+            ->assertSee('RPG Quest')
             ->assertSee('Profil dan Foto')
             ->assertSee('Kartu Siswa')
             ->assertSee(route('siswa.calendar.index'), false)

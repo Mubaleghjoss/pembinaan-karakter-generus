@@ -18,7 +18,7 @@ final class MobileNotificationService
     public const ROUTES = ['/notifications', '/chat', '/tasks', '/attendance', '/announcements', '/materials', '/achievements'];
     public const INBOX = 'mobile_notifications';
     public const PREFS = 'mobile_notification_preferences';
-    public const QUEUE = 'mobile_notification_deliveries';
+    public const QUEUE = 'mobile_inbox_deliveries';
 
     public function ready(): bool
     {

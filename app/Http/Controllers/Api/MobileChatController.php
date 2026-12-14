@@ -192,6 +192,10 @@ class MobileChatController extends Controller
 
         abort_unless($token && $token->can('mobile-chat'), 403, 'Token tidak memiliki akses chat mobile.');
 
+        if ($actor instanceof Siswa) {
+            abort_if($actor->isGraduated() || !$actor->isActive(), 403, 'Akun siswa tidak dapat menggunakan chat mobile.');
+        }
+
         if ($actor instanceof Siswa && $token->can('ortu')) {
             abort(403, 'Akun orang tua belum mendukung chat mobile.');
         }

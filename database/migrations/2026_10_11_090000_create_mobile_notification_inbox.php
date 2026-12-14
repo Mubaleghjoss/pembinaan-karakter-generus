@@ -35,7 +35,7 @@ return new class extends Migration {
             $t->index(['account_role', 'account_id', 'deleted_at', 'id'], 'mobile_inbox');
             $t->index(['account_role', 'account_id', 'deleted_at', 'read_at'], 'mobile_badge');
         });
-        Schema::create('mobile_notification_deliveries', function (Blueprint $t) {
+        Schema::create('mobile_inbox_deliveries', function (Blueprint $t) {
             $t->id();
             $t->foreignId('notification_id')->constrained('mobile_notifications')->cascadeOnDelete();
             $t->unsignedBigInteger('device_id');
@@ -51,7 +51,7 @@ return new class extends Migration {
 
     public function down(): void
     {
-        Schema::dropIfExists('mobile_notification_deliveries');
+        Schema::dropIfExists('mobile_inbox_deliveries');
         Schema::dropIfExists('mobile_notifications');
         Schema::dropIfExists('mobile_notification_preferences');
         Schema::table('mobile_device_tokens', function (Blueprint $t) {

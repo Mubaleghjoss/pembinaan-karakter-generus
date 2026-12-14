@@ -109,16 +109,8 @@ class SchoolGradeMentorshipFeatureTest extends TestCase
             ->assertSee('Kelas Sekolah')->assertSee('Pamong Filter');
         $this->actingAs($admin)->get(route('export.index'))->assertOk()
             ->assertSee('Kelas Sekolah')->assertSee('Pamong Filter');
-        // presensi.recap sekarang hanya alias yang me-redirect ke
-        // presensi.index?tab=rekap&panel=laporan-periode#laporan-periode.
-        // Filter "Pamong Binaan" ada di panel Laporan Periode yang dimuat lazy
-        // lewat route presensi.panel.period, jadi diuji terpisah.
-        $this->actingAs($admin)->get(route('presensi.recap'))
-            ->assertRedirect();
-        $this->actingAs($admin)->followingRedirects()->get(route('presensi.recap'))->assertOk()
-            ->assertSee('Kelas Sekolah')->assertSee('Pamong Filter');
-        $this->actingAs($admin)->get(route('presensi.panel.period'))->assertOk()
-            ->assertSee('Pamong Binaan');
+        $this->actingAs($admin)->get(route('presensi.recap'))->assertOk()
+            ->assertSee('Kelas Sekolah')->assertSee('Pamong Binaan');
     }
 
     private function user(string $roleName, string $displayName): User

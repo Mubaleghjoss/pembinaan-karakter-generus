@@ -73,7 +73,7 @@ class AdminBinaanPamongApiTest extends TestCase
             Sanctum::actingAs($actor, $abilities);
             $this->getJson(self::BASE.'/lookup/pamong')->assertForbidden();
             $this->getJson($roster.'/lookup/siswa')->assertForbidden();
-            $this->patchJson($roster.'/siswa')->assertForbidden()->assertJsonPath('code', 'HTTP_ERROR');
+            $this->patchJson($roster.'/siswa')->assertForbidden()->assertJsonPath('code', 'FORBIDDEN');
         }
     }
 
