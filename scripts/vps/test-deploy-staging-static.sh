@@ -43,4 +43,26 @@ if grep -Eq 'artisan[[:space:]]+(migrate|migrate:|db:|schema:)' "$script"; then
     exit 1
 fi
 
+# An omitted or mistaken action must stop before checking host paths.
+sha=0000000000000000000000000000000000000000
+if result="$(bash "$script" "$sha" 2>&1)" || [[ "$result" != *'Usage:'* ]]; then exit 1; fi
+if result="$(bash "$script" "$sha" --prepare-typo 2>&1)" || [[ "$result" != *'Unknown deployment action.'* ]]; then exit 1; fi
+source_only_line="$(grep -nF 'STATUS=SOURCE_PREPARED_ONLY' "$script" | cut -d: -f1)"
+shared_line="$(grep -nF 'mkdir -p "$SHARED_DIR/storage/$directory"' "$script" | cut -d: -f1)"
+[ "$source_only_line" -lt "$shared_line" ] && [ "$shared_line" -lt "$activation_line" ] || exit 1
+
+# Exercise the exact archive pathspec without touching a release, DB or storage.
+grep -Fq "':(exclude)storage' ':(exclude)public/storage'" "$script"
+grep -Fq 'Unexpected tracked runtime path:' "$script"
+grep -Fq 'Release storage is unsafe.' "$script"
+cd "$(dirname "$script")/../.."
+entries="$(git archive HEAD -- . ':(exclude)storage' ':(exclude)public/storage' | tar -tf -)"
+if grep -Eq '^(public/)?storage(/|$)' <<<"$entries"; then
+    echo 'runtime storage found in release archive' >&2
+    exit 1
+fi
+for required in artisan composer.lock package-lock.json; do
+    grep -Fxq "$required" <<<"$entries"
+done
+
 echo "deploy-staging static checks passed"

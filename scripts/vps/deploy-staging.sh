@@ -44,6 +44,13 @@ validate_release_source() {
     while IFS= read -r -d '' entry; do
         metadata="${entry%%$'\t'*}"
         path="${entry#*$'\t'}"
+        # The release uses shared storage. Never hash a placeholder through that link.
+        case "$path" in
+            storage/framework/views/.gitignore)
+                [[ "$metadata" == '100644 blob '* ]] || fail "Unexpected storage placeholder type."
+                continue ;;
+            storage|storage/*|public/storage|public/storage/*) fail "Unexpected tracked runtime path: $path" ;;
+        esac
         set -- $metadata
         expected="$3"
         [ -f "$release_dir/$path" ] || fail "Incomplete release source: $path"
@@ -106,6 +113,12 @@ smoke_url() {
     esac
 }
 
+# Require an explicit action: a preparation job must never activate by default.
+[ "$#" -eq 2 ] && [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] || fail "Usage: deploy-staging.sh FULL_SHA --prepare-only|--activate"
+case "$2" in
+    --prepare-only|--activate) readonly action="$2" ;;
+    *) fail "Unknown deployment action." ;;
+esac
 [ "$(pwd -P)" = "$EXPECTED_REPO" ] || fail "Run only from $EXPECTED_REPO."
 [ "$(git rev-parse --show-toplevel)" = "$EXPECTED_REPO" ] || fail "Unexpected Git repository."
 current_branch="$(git branch --show-current)"
@@ -146,13 +159,16 @@ previous="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
 echo "RELEASE=$release_sha"
 echo "PREVIOUS=${previous:-none}"
 
+[ ! -L "$release_dir" ] || fail "Release directory cannot be a symlink."
+[ ! -e "$release_dir/storage" ] && [ ! -L "$release_dir/storage" ] || fail "Release storage is unsafe. Use a fresh release directory."
 if [ -d "$release_dir" ]; then
+    [ "$action" != --prepare-only ] || fail "Use a fresh release directory for preparation."
     validate_release_source
 else
     umask 022
     mkdir -p "$release_dir"
     # Archive only committed source: local .env, vendor, and node_modules never enter a release.
-    git archive "$release_sha" | tar -x -C "$release_dir"
+    git archive "$release_sha" -- . ':(exclude)storage' ':(exclude)public/storage' | tar -x -C "$release_dir"
     validate_release_source
 fi
 
@@ -160,9 +176,20 @@ fi
 [ -f "$release_dir/composer.lock" ] || fail "Release composer.lock is missing."
 [ -f "$release_dir/package-lock.json" ] || fail "Release package-lock.json is missing."
 [ ! -e "$release_dir/.env" ] || [ -L "$release_dir/.env" ] || fail "Release .env is unsafe."
-[ ! -e "$release_dir/storage" ] || [ -L "$release_dir/storage" ] || fail "Release storage is unsafe."
+[ ! -e "$release_dir/storage" ] && [ ! -L "$release_dir/storage" ] || fail "Release storage is unsafe."
+[ ! -e "$release_dir/public/storage" ] && [ ! -L "$release_dir/public/storage" ] || fail "Release public storage is unsafe."
 [ ! -e "$release_dir/vendor" ] || fail "Release must not include vendor."
 [ ! -e "$release_dir/node_modules" ] || fail "Release must not include node_modules."
+
+if [ "$action" = --prepare-only ]; then
+    [ ! -L "$release_dir/.env" ] || fail "Unexpected environment link."
+    # Keep the validated release pristine for a later explicit activation.
+    # Rehearse builds separately; do not boot Laravel with the shared environment.
+    [ "$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)" = "$previous" ] || fail "Active release changed."
+    echo "STATUS=SOURCE_PREPARED_ONLY"
+    exit 0
+fi
+[ "$action" = --activate ] || fail "Activation not requested."
 
 for directory in app/public app/private framework/cache/data framework/sessions framework/views logs; do
     mkdir -p "$SHARED_DIR/storage/$directory"
