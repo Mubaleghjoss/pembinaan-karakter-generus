@@ -82,7 +82,10 @@ Route::prefix('v1')->group(function () {
 // Protected routes
 Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::prefix('kbm')->controller(KbmController::class)->group(function () {
+        Route::get('schedule', 'schedule');
         Route::get('sessions/{id?}', 'sessions')->whereUuid('id');
+        Route::match(['get', 'put'], 'sessions/{id}/room', 'room')->whereUuid('id');
+        Route::get('sessions/{id}/progress', 'progress')->whereUuid('id');
         Route::put('sessions/{id}/journal', 'journal')->whereUuid('id');
         Route::get('catalog', 'catalog');
         Route::post('drafts', 'generate')->middleware('throttle:10,1');

@@ -639,6 +639,9 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                 @endif
                 
                 <div class="p-4 lg:p-6">
+                    @if(request()->routeIs('dashboard') && (auth()->user()->isAdmin() || (auth()->user()->isTeacher() && app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal(auth()->user()))))
+                        <a class="btn-primary mb-4" href="{{ route('staff.kbm.index') }}">KBM 2027 · Jadwal dan perkembangan</a>
+                    @endif
                     @yield('content')
                 </div>
             </main>

@@ -58,6 +58,9 @@
         @if($errors->any())
             <div class="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">{{ $errors->first() }}</div>
         @endif
+        @if(request()->routeIs('guru.dashboard') && $guruUser->isGuru() && ! $guruUser->must_change_password)
+            <a class="btn-primary mb-4" href="{{ route('guru.kbm.index') }}">KBM 2027 · Jadwal dan ruang mengajar</a>
+        @endif
         @yield('content')
     </main>
 

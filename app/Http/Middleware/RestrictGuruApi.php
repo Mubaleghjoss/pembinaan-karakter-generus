@@ -24,6 +24,8 @@ final class RestrictGuruApi
                     if (! $actor->must_change_password) {
                         $allowed[] = AuthController::class.'@refresh';
                         $allowed[] = KbmController::class.'@sessions';
+                        $allowed[] = KbmController::class.'@schedule';
+                        $allowed[] = KbmController::class.'@room';
                         $allowed[] = KbmController::class.'@journal';
                     }
                     abort_unless(in_array($action, $allowed, true), 403);

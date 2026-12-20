@@ -1351,6 +1351,26 @@ Route::middleware('auth')->group(function () {
     Route::delete('/persiapan-acara/{persiapanAcara}', [PersiapanAcaraController::class, 'destroy'])->name('persiapan-acara.destroy');
 });
 
+foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'guru.password'], 'staff' => ['auth:web']] as $portal => $guards) {
+    Route::prefix(($portal === 'staff' ? '' : $portal.'/').'kbm')
+        ->name($portal.'.kbm.')->middleware([...$guards, 'sanitize'])
+        ->controller(\App\Http\Controllers\KbmWebController::class)->group(function () use ($portal) {
+            // Avoid the earlier staff resource route /siswa/{siswa}.
+            Route::get($portal === 'siswa' ? 'jadwal' : '/', 'index')->name('index');
+            Route::get('sesi/{id}', 'show')->whereUuid('id')->name('show');
+            Route::put('sesi/{id}/jurnal', 'saveJournal')->whereUuid('id')->name('journal');
+            if ($portal === 'guru') {
+                Route::put('sesi/{id}/ruang', 'saveRoom')->whereUuid('id')->name('room');
+            }
+            if ($portal === 'staff') {
+                Route::get('rencana', 'wizard')->name('wizard');
+                Route::post('rencana', 'draft')->middleware('throttle:10,1')->name('draft');
+                Route::get('rencana/{id}', 'review')->whereUuid('id')->name('review');
+                Route::post('rencana/{id}', 'release')->whereUuid('id')->name('release');
+            }
+        });
+}
+
 Route::fallback(function () {
     abort(404);
 });

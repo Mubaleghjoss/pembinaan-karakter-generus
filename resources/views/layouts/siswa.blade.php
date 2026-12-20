@@ -349,6 +349,9 @@
                 </div>
             @endif
 
+            @if(request()->routeIs('siswa.dashboard') && $currentSiswa->isActive())
+                <a class="btn-primary m-4" href="{{ route('siswa.kbm.index') }}">KBM 2027 · Jadwal dan perkembangan</a>
+            @endif
             @yield('content')
         </main>
     </div>

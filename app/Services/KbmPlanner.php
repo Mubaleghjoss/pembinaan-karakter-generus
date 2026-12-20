@@ -93,7 +93,8 @@ final class KbmPlanner
                 }
             }
         }
-        $units = $this->targets->distribute($settings, count($days), $gaps);
+        $calendar = $this->targets->calendar($settings, $days);
+        $units = $this->targets->distribute($settings, $calendar, $gaps);
         $sessions = [];
         foreach ($days as $index => $day) {
             $date = $day->toDateString();
@@ -159,6 +160,7 @@ final class KbmPlanner
                     'start_time' => substr($start, 0, 5), 'end_time' => substr($end, 0, 5),
                     'teacher' => $teacher?->publicDisplayName(), 'profile' => $teacher?->id,
                     'existing' => $session ? [$session->id, $session->period_id, $main?->id] : null,
+                    'minutes' => $calendar[$date],
                     'targets' => $units[$group][$index] ?? [],
                 ];
             }
@@ -204,6 +206,7 @@ final class KbmPlanner
             }
             DB::table('kbm_lessons')->insert([
                 'id' => self::lessonId($sessionId), 'plan_id' => $plan->id, 'session_id' => $sessionId,
+                'minutes' => json_encode($row['minutes'], JSON_THROW_ON_ERROR),
                 'targets' => json_encode($row['targets'], JSON_THROW_ON_ERROR),
             ]);
         }

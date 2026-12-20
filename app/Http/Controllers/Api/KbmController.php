@@ -8,6 +8,7 @@ use App\Models\Siswa;
 use App\Models\TeacherScheduleSession;
 use App\Models\User;
 use App\Services\KbmPlanner;
+use App\Services\KbmRoom;
 use App\Services\KbmTargets;
 use App\Services\MateriRppJournalWorkflowService;
 use App\Services\MobileAccount;
@@ -20,23 +21,35 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\PersonalAccessToken;
 
-final class KbmController extends Controller
+class KbmController extends Controller
 {
-    private function role(Request $request): string
+    protected function actor(Request $request): User|Siswa
     {
         $actor = $request->user();
+        abort_unless($actor instanceof User || $actor instanceof Siswa, 403);
+        return $actor;
+    }
+
+    protected function role(Request $request): string
+    {
+        $actor = $this->actor($request);
         $token = $actor->currentAccessToken();
         abort_unless($token instanceof PersonalAccessToken && $token->getKey(), 403);
         if ($actor instanceof Siswa) {
             abort_unless($actor->isActive() && MobileAccount::roleOf($actor, $token) === 'siswa', 403);
             return 'siswa';
         }
-        abort_unless($actor instanceof User && $actor->isActive() && ! $actor->isLocked() && ! $actor->must_change_password, 403);
+        abort_unless($token->can($actor->isGuru() ? 'kbm:guru' : '*'), 403);
+        return $this->staffRole($actor);
+    }
+
+    final protected function staffRole(User $actor): string
+    {
+        abort_unless($actor->isActive() && ! $actor->isLocked() && ! $actor->must_change_password, 403);
         if ($actor->isGuru()) {
-            abort_unless($token->can('kbm:guru') && $actor->teacherProfile?->is_active, 403);
+            abort_unless($actor->teacherProfile?->is_active, 403);
             return 'guru';
         }
-        abort_unless($token->can('*'), 403);
         if ($actor->isAdmin()) {
             return 'admin';
         }
@@ -55,6 +68,15 @@ final class KbmController extends Controller
         abort_unless($this->role($request) === 'admin', 403);
         $settings = $request->validate([
             'semester' => 'required|integer|in:1,2',
+            'minutes' => 'sometimes|array:quran,hadits,other|size:3',
+            'minutes.*' => 'required|integer|between:1,88',
+            'overrides' => 'sometimes|array|list|max:184',
+            'overrides.*' => 'array:date,minutes',
+            'overrides.*.date' => 'required|date_format:Y-m-d',
+            'overrides.*.minutes' => 'required|array:quran,hadits,other|size:3',
+            'overrides.*.minutes.*' => 'required|integer|between:1,88',
+            'material_pos' => 'sometimes|array|max:600',
+            'material_pos.*' => 'required|string|in:quran,hadits,other',
             'start_time' => ['required', 'date_format:H:i', 'regex:/^(1[89]|2[01]):[0-5]\d$|^22:[0-2]\d$/D'],
             'excluded_dates' => 'sometimes|array|list|max:184',
             'excluded_dates.*' => 'date_format:Y-m-d|distinct',
@@ -68,12 +90,13 @@ final class KbmController extends Controller
             }
         }
         $settings['semester'] = (int) $settings['semester'];
+        $settings['minutes'] ??= KbmTargets::DEFAULTS;
         $snapshot = $planner->build($settings);
         $id = (string) Str::uuid();
         DB::table('kbm_plans')->insert([
             'id' => $id, 'settings' => json_encode($settings, JSON_THROW_ON_ERROR),
             'snapshot' => json_encode($snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-            'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now(),
+            'created_by' => $this->actor($request)->id, 'created_at' => now(), 'updated_at' => now(),
         ]);
         return $this->preview($request, $id);
     }
@@ -86,6 +109,10 @@ final class KbmController extends Controller
         $snapshot = json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR);
         foreach ($snapshot['sessions'] as &$row) {
             unset($row['profile'], $row['existing']);
+            if (isset($row['minutes'])) {
+                $row['positions'] = KbmTargets::positions($row['minutes'], $row['targets'],
+                    array_filter(KbmTargets::GRADES, fn ($grade) => str_starts_with($grade, $row['rombel'])));
+            }
         }
         return ['data' => json_decode($plan->settings, true) + $snapshot + [
             'id' => $id, 'excluded_dates' => [], 'status' => $plan->published_at ? 'published' : 'draft',
@@ -102,7 +129,7 @@ final class KbmController extends Controller
                 $plan = DB::table('kbm_plans')->where('id', $id)->lockForUpdate()->first();
                 abort_unless($plan, 404);
                 abort_if($plan->published_at, 409, 'Sudah terbit.');
-                $planner->publish($plan, $request->user()->id);
+                $planner->publish($plan, $this->actor($request)->id);
             }, 3);
         } catch (UniqueConstraintViolationException) {
             abort(409, 'Jadwal bentrok.');
@@ -112,12 +139,12 @@ final class KbmController extends Controller
 
     private function visible(Request $request, string $role, ?string $id, ?string $month = null)
     {
-        $actor = $request->user();
+        $actor = $this->actor($request);
         $query = TeacherScheduleSession::query()->leftJoin('kbm_lessons as lesson', 'lesson.session_id', '=', 'teacher_schedule_sessions.id')
-            ->whereBetween('session_date', ['2027-01-01', '2027-12-31'])->whereIn('rombel', ['smp', 'sma'])
+            ->where('session_date', '>=', '2027-01-01')->where('session_date', '<', '2028-01-01')->whereIn('rombel', ['smp', 'sma'])
             ->where(fn ($q) => $q->whereNotNull('lesson.id')->orWhereHas('assignments', fn ($a) => $a
                 ->where('role', 'main')->where('confirmation_status', '!=', 'declined')))
-            ->select('teacher_schedule_sessions.*', 'lesson.id as uuid', 'lesson.targets')
+            ->select('teacher_schedule_sessions.*', 'lesson.id as uuid', 'lesson.targets', 'lesson.minutes')
             ->where('status', 'scheduled')->whereHas('period', fn ($q) => $q->where('status', 'published'))
             ->with('assignments.teacher')->orderBy('session_date')->orderBy('rombel');
         if ($request->isMethod('put')) {
@@ -130,7 +157,7 @@ final class KbmController extends Controller
         if ($role === 'guru') {
             $query->whereHas('assignments', fn ($q) => $q->where('teacher_profile_id', $actor->teacherProfile->id)
                 ->where('confirmation_status', '!=', 'declined'));
-        } elseif ($role !== 'admin') {
+        } elseif (! in_array($role, ['admin', 'shared'], true)) {
             $grades = array_values(array_filter($role === 'siswa' ? [$actor->school_grade] :
                 Siswa::active()->assignedTo($actor->id)->distinct()->pluck('school_grade')->all(),
                 fn ($g) => in_array($g, KbmTargets::GRADES, true)));
@@ -154,7 +181,7 @@ final class KbmController extends Controller
 
     private function owner(Request $request): array
     {
-        return ['owner_type' => $request->user() instanceof Siswa ? 'siswa' : 'user', 'owner_id' => $request->user()->id];
+        return ['owner_type' => $this->actor($request) instanceof Siswa ? 'siswa' : 'user', 'owner_id' => $this->actor($request)->id];
     }
 
     private function available(TeacherScheduleSession $row): bool
@@ -162,25 +189,64 @@ final class KbmController extends Controller
         return $row->targets !== null && now('Asia/Jakarta')->format('Y-m-d H:i:s') >= $row->session_date->toDateString().' '.KbmPlanner::clock($row->end_time);
     }
 
+    public function schedule(Request $request): array
+    {
+        return $this->listing($request, null, true);
+    }
+
     public function sessions(Request $request, ?string $id = null): array
+    {
+        return $this->listing($request, $id, false);
+    }
+
+    protected function listing(Request $request, ?string $id, bool $shared, bool $summary = false): array
     {
         $role = $this->role($request);
         $input = $request->validate(['month' => ['sometimes', 'date_format:Y-m', 'starts_with:2027-']]);
-        [$rows, $grades] = $this->visible($request, $role, $id, $id ? null : ($input['month'] ?? null));
-        $entries = DB::table('kbm_journals')->where($this->owner($request))->where('role', $role)
+        [$rows, $grades] = $this->visible($request, $shared ? 'shared' : $role, $id, $id ? null : ($input['month'] ?? null));
+        $entries = $shared || $summary ? [] : DB::table('kbm_journals')->where($this->owner($request))->where('role', $role)
             ->whereIn('lesson_id', $rows->pluck('uuid'))->pluck('entry', 'lesson_id');
-        $data = $rows->map(function ($row) use ($grades, $entries) {
+        $data = $rows->map(function ($row) use ($grades, $entries, $shared, $summary) {
             $main = $row->mainAssignment();
+            $targets = array_values(array_filter(json_decode($row->targets ?? '[]', true), fn ($t) => in_array($t['grade'], $grades, true)));
+            $positions = $row->minutes ? KbmTargets::positions(json_decode($row->minutes, true), $targets,
+                array_filter($grades, fn ($grade) => str_starts_with($grade, $row->rombel))) : [];
             return [
                 'id' => $row->uuid, 'date' => $row->session_date->toDateString(), 'semester' => $row->session_date->month > 6 ? 1 : 2,
                 'rombel' => $row->rombel, 'start_time' => substr($row->start_time, 0, 5), 'end_time' => substr($row->end_time, 0, 5),
                 'teacher' => $main?->confirmation_status === 'declined' ? null : $main?->teacher?->publicDisplayName(),
-                'targets' => array_values(array_filter(json_decode($row->targets ?? '[]', true), fn ($t) => in_array($t['grade'], $grades, true))),
+                'positions' => $shared ? array_map(fn ($p) => ['pos' => $p['pos'], 'minutes' => $p['minutes']], $positions) : $positions,
+            ] + ($shared || $summary ? [] : [
+                'targets' => $targets,
                 'can_submit' => $this->available($row),
                 'journal' => isset($entries[$row->uuid]) ? json_decode(Crypt::decryptString($entries[$row->uuid]), true) : null,
-            ];
+            ]);
         });
         return ['role' => $role, 'data' => $id ? $data->first() : $data];
+    }
+
+    public function room(Request $request, string $id, KbmRoom $room): array
+    {
+        $role = $this->role($request);
+        abort_unless($role === 'guru', 403);
+        return DB::transaction(function () use ($request, $role, $id, $room) {
+            [$rows, $grades] = $this->visible($request, $role, $id);
+            $row = $rows->first();
+            abort_unless($row->minutes, 404);
+            if ($request->isMethod('put')) {
+                return ['data' => $room->save($request, $row)];
+            }
+            return ['data' => $room->report($request, $row, $role, $grades, $this->actor($request)->getKey())];
+        });
+    }
+
+    public function progress(Request $request, string $id, KbmRoom $room): array
+    {
+        $role = $this->role($request);
+        abort_if($role === 'guru', 403);
+        [$rows, $grades] = $this->visible($request, $role, $id);
+        abort_unless($rows->first()->minutes, 404);
+        return ['data' => $room->report($request, $rows->first(), $role, $grades, $this->actor($request)->getKey())];
     }
 
     public function journal(Request $request, string $id): array

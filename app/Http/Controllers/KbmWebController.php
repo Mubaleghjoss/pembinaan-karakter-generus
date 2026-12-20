@@ -1,0 +1,162 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Controllers\Api\KbmController;
+use App\Models\Siswa;
+use App\Models\User;
+use App\Services\KbmPlanner;
+use App\Services\KbmRoom;
+use App\Services\KbmTargets;
+use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+
+// Only the explicitly registered Blade actions use session authentication.
+final class KbmWebController extends KbmController
+{
+    public function callAction($method, $parameters)
+    {
+        $request = request();
+        $this->role($request);
+        try {
+            $response = parent::callAction($method, $parameters);
+        } catch (ValidationException $e) {
+            // Never flash private form data into a shared browser session.
+            $response = $this->page($request, 'error', ['message' => $e->validator->errors()->first()], 422);
+        } catch (HttpExceptionInterface $e) {
+            if ($e->getStatusCode() !== 409) {
+                throw $e;
+            }
+            $response = $this->page($request, 'error', ['message' => $e->getMessage()], 409);
+        }
+        $response->headers->set('Cache-Control', 'private, no-store');
+        return $response;
+    }
+
+    protected function actor(Request $request): User|Siswa
+    {
+        $guard = $request->routeIs('siswa.kbm.*') ? 'siswa' : 'web';
+        return auth($guard)->user();
+    }
+
+    protected function role(Request $request): string
+    {
+        $student = $request->routeIs('siswa.kbm.*');
+        abort_if(auth('ortu')->check() || auth($student ? 'web' : 'siswa')->check(), 403, 'Keluar dari portal lain terlebih dahulu.');
+        $actor = $this->actor($request);
+        if ($student) {
+            abort_unless($actor instanceof Siswa && $actor->isActive(), 403);
+            return 'siswa';
+        }
+        abort_unless($actor instanceof User && $actor->isGuru() === $request->routeIs('guru.kbm.*'), 403);
+        return $this->staffRole($actor);
+    }
+
+    private function page(Request $request, string $section, array $data, int $status = 200)
+    {
+        $role = $this->role($request);
+        $portal = in_array($role, ['guru', 'siswa'], true) ? $role : 'staff';
+        return response()->view('kbm.page', $data + compact('role', 'section') + [
+            'layout' => 'layouts.'.($portal === 'staff' ? 'app' : $portal),
+            'base' => $portal.'.kbm.', 'today' => now('Asia/Jakarta')->toDateString(),
+            'labels' => ['quran' => 'Al-Qur’an', 'hadits' => 'Hadits', 'other' => 'Materi lain'],
+        ], $status);
+    }
+
+    public function index(Request $request)
+    {
+        $request->validate(['kalender' => 'sometimes|in:saya,terbit', 'month' => 'sometimes|date_format:Y-m|starts_with:2027-']);
+        $shared = $request->input('kalender') === 'terbit';
+        $now = now('Asia/Jakarta');
+        $month = $request->input('month', max('2027-01', min('2027-12', $now->format('Y-m'))));
+        // Highlights span month boundaries, independently of the calendar filter.
+        $year = $request->duplicate([]);
+        $rows = collect($this->listing($year, null, $shared, summary: true)['data'])
+            ->sortBy(fn ($s) => $s['date'].' '.$s['start_time']);
+        $todayRows = $rows->where('date', $now->toDateString());
+        $next = $rows->first(fn ($s) => $s['date'].' '.$s['start_time'] > $now->format('Y-m-d H:i'));
+        $upcoming = $next ? $rows->where('date', $next['date'])->where('start_time', $next['start_time']) : [];
+        $calendar = $rows->filter(fn ($s) => str_starts_with($s['date'], $month));
+        return $this->page($request, 'calendar', compact('shared', 'month', 'todayRows', 'upcoming', 'calendar'));
+    }
+
+    public function show(Request $request, string $id, KbmRoom $room)
+    {
+        $lesson = $this->sessions($request, $id)['data'];
+        $role = $this->role($request);
+        $report = ! $lesson['positions'] ? null : ($role === 'guru'
+            ? $this->room($request, $id, $room) : $this->progress($request, $id, $room))['data'];
+        $targets = collect($report['targets'] ?? [])->keyBy('key');
+        $fields = match ($role) {
+            'guru' => ['notes' => 'Catatan', 'obstacles' => 'Kendala', 'follow_up' => 'Tindak lanjut'],
+            'teacher' => ['observation' => 'Pengamatan'], 'admin' => ['evaluation' => 'Evaluasi'],
+            'siswa' => ['reflection' => 'Refleksi'],
+        };
+        return $this->page($request, 'lesson', compact('lesson', 'report', 'targets', 'fields', 'id'));
+    }
+
+    private function form(Request $request): Request
+    {
+        // CSRF and method spoofing have already been checked by the web stack.
+        abort_if($request->query->count() || $request->isJson(), 400);
+        $form = $request->duplicate([], $request->except('_token', '_method'));
+        $form->setMethod($request->method());
+        return $form;
+    }
+
+    public function saveJournal(Request $request, string $id)
+    {
+        $this->journal($this->form($request), $id);
+        return to_route(str_replace('.journal', '.show', $request->route()->getName()), $id)
+            ->with('success', 'Jurnal tersimpan.');
+    }
+
+    public function saveRoom(Request $request, string $id, KbmRoom $room)
+    {
+        $form = $this->form($request);
+        if ($form->input('action') === 'assessment') {
+            $input = $form->validate(['verified' => 'required|accepted', 'rating' => 'required|string|in:1,2,3,4,5,clear']);
+            $form->merge(['verified' => true, 'rating' => $input['rating'] === 'clear' ? null : (int) $input['rating']]);
+        }
+        $this->room($form, $id, $room);
+        return to_route('guru.kbm.show', $id)->with('success', 'Entri tersimpan.');
+    }
+
+    public function wizard(Request $request, KbmTargets $targets)
+    {
+        return $this->page($request, 'wizard', ['catalog' => $this->catalog($request, $targets)['data'], 'grades' => KbmTargets::GRADES]);
+    }
+
+    public function draft(Request $request, KbmPlanner $planner)
+    {
+        abort_unless($this->role($request) === 'admin', 403);
+        $form = $this->form($request);
+        $form->validate(['holidays' => 'nullable|string|max:4000', 'changes' => 'nullable|string|max:6000',
+            'minutes' => 'required|array', 'material_pos' => 'sometimes|array']);
+        $lines = fn ($key) => preg_split('/\R/', trim((string) $form->input($key)), -1, PREG_SPLIT_NO_EMPTY);
+        $overrides = [];
+        foreach ($lines('changes') as $line) {
+            $parts = preg_split('/\s+/', trim($line));
+            if (count($parts) !== 4) {
+                throw ValidationException::withMessages(['changes' => 'Format perubahan: 2027-01-04 40 25 25']);
+            }
+            $overrides[] = ['date' => array_shift($parts), 'minutes' => array_combine(array_keys(KbmTargets::DEFAULTS), $parts)];
+        }
+        $form->merge(['excluded_dates' => array_map('trim', $lines('holidays')), 'overrides' => $overrides,
+            'material_pos' => array_filter($form->input('material_pos', []), fn ($pos) => $pos !== null)]);
+        $plan = $this->generate($form, $planner)['data'];
+        return to_route('staff.kbm.review', $plan['id']);
+    }
+
+    public function review(Request $request, string $id)
+    {
+        return $this->page($request, 'review', ['plan' => $this->preview($request, $id)['data']]);
+    }
+
+    public function release(Request $request, string $id, KbmPlanner $planner)
+    {
+        $this->publish($this->form($request), $id, $planner);
+        return to_route('staff.kbm.review', $id)->with('success', 'Jadwal terbit.');
+    }
+}

@@ -251,6 +251,86 @@ class KbmMobileTest extends TestCase
         $this->assertDatabaseCount('kbm_lessons', 0);
     }
 
+    public function test_room_is_assignment_only_and_assessments_are_individual(): void
+    {
+        [$input, $rows, $admin, $guru] = $this->publishedFixture();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027, 1, 4)->setTime(20, 0));
+        $base = '/api/v1/kbm';
+        $this->postJson("$base/drafts", $input + ['minutes' => ['quran' => 40, 'hadits' => 30, 'other' => 30]])->assertUnprocessable();
+        $input['minutes'] = ['quran' => 40, 'hadits' => 20, 'other' => 30];
+        $input['overrides'] = [['date' => '2027-01-04', 'minutes' => ['quran' => 20, 'hadits' => 40, 'other' => 30]]];
+        $draft = $this->postJson("$base/drafts", $input)->assertOk()->assertJsonPath('data.sessions.0.positions.0.minutes', 20)
+            ->assertJsonCount(3, 'data.sessions.0.positions.0.review_grades')->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish", ['confirm' => true])->assertOk();
+        $id = \App\Services\KbmPlanner::lessonId($rows['smp']->id);
+        $path = "$base/sessions/$id";
+        $this->getJson("$path/room")->assertForbidden();
+        $learner = Siswa::factory()->create(['school_grade' => 'smp_7', 'status' => 'active', 'is_active' => true, 'nama' => 'AAA']);
+        Siswa::factory()->create(['school_grade' => 'smp_8', 'status' => 'active', 'is_active' => true, 'nama' => 'BBB']);
+        $s = $learner->createToken('student', ['siswa'])->plainTextToken;
+        $g = $guru->createToken('teacher', ['kbm:guru'])->plainTextToken;
+        $foreign = $this->teacher('sma')->createToken('teacher', ['kbm:guru'])->plainTextToken;
+        $this->token($foreign)->getJson("$base/schedule")->assertJsonCount(4, 'data')->assertJsonMissingPath('data.0.targets');
+        $this->getJson("$path/room")->assertNotFound();
+        $this->putJson("$path/room", [])->assertNotFound();
+        $room = $this->token($g)->getJson("$path/room")->assertOk()->assertJsonCount(2, 'data.students')
+            ->assertJsonPath('data.metrics.mastery_mean', null)->json('data');
+        $a = $room['students'][0];
+        $rating = ['action' => 'assessment', 'student' => $a['student'], 'target' => $a['ratings'][0]['target'], 'verified' => true];
+        $this->putJson("$path/room", $rating + ['rating' => 6])->assertUnprocessable();
+        $this->putJson("$path/room", $rating + ['rating' => 3, 'all' => true])->assertUnprocessable();
+        $this->putJson("$path/room", ['student' => $room['students'][1]['student'], 'rating' => 4] + $rating)->assertNotFound();
+        foreach ([2, 5] as $value) {
+            $this->putJson("$path/room", $rating + ['rating' => $value])->assertOk();
+        }
+        $this->putJson("$path/room", ['action' => 'delivery', 'grade' => 'smp_7', 'pos' => 'other', 'percent' => 50,
+            'notes' => 'internal', 'handover' => 'continue'])->assertOk();
+        $presence = ['action' => 'presence', 'student' => $a['student'], 'status' => 'hadir'];
+        $this->putJson("$path/room", $presence)->assertOk();
+        $this->putJson("$path/room", $presence)->assertConflict();
+        $this->assertDatabaseCount('presensi', 1);
+        $this->token($s)->getJson("$path/room")->assertForbidden();
+        $this->getJson("$path/progress")->assertOk()->assertJsonCount(1, 'data.students')->assertJsonPath('data.students.0.presence', 'hadir')
+            ->assertJsonCount(2, 'data.students.0.ratings.0.history')->assertDontSee('internal')->assertDontSee('continue')->assertDontSee('BBB');
+        $this->getJson("$base/schedule")->assertJsonCount(4, 'data')->assertJsonMissingPath('data.0.journal');
+        $pamong = $this->staff('teacher');
+        PamongPermission::create(['user_id' => $pamong->id, 'menu_permissions' => ['rpp_journals'], 'crud_permissions' => ['rpp_journals' => ['view']]]);
+        DB::table('pamong_siswa')->insert(['siswa_id' => $learner->id, 'pamong_id' => $pamong->id]);
+        $this->token($pamong->createToken('p')->plainTextToken)->getJson("$path/progress")->assertOk()->assertJsonCount(1, 'data.students')->assertDontSee('BBB');
+        DB::table('pamong_siswa')->update(['ended_at' => now()]);
+        $this->getJson("$path/progress")->assertNotFound();
+        $this->token($admin)->getJson("$path/progress")->assertOk()->assertJsonPath('data.metrics.mastery_mean', 5)
+            ->assertJsonPath('data.metrics.coverage', 0.5)->assertJsonPath('data.metrics.delivered_grade_minutes', 15);
+        $next = collect($this->getJson("$base/sessions?month=2027-02")->json('data'))->firstWhere('rombel', 'smp')['id'];
+        $this->getJson("$base/sessions/$next/progress")->assertOk()->assertJsonPath('data.previous.0.handover', 'continue')
+            ->assertJsonPath('data.metrics.assessed', 0)->assertJsonCount(2, 'data.students.0.ratings.0.history');
+        $this->token($s)->getJson("$base/sessions/$next/progress")->assertJsonPath('data.students.0.ratings.0.history.0.lesson', $id)
+            ->assertJsonPath('data.students.0.ratings.0.rating', null)->assertDontSee('continue');
+        $this->token($g)->putJson("$path/room", $rating + ['rating' => null])->assertOk();
+        $this->getJson("$path/room")->assertJsonPath('data.metrics.assessed', 0);
+        $rows['smp']->backupAssignment()->update(['confirmation_status' => 'declined']);
+        $this->getJson("$path/room")->assertNotFound();
+    }
+
+    public function test_real_kmgt_core_portions_and_category_rotation_for_both_terms(): void
+    {
+        foreach (\App\Support\KmgtSilabusTargets::records() as $record) {
+            MateriTarget::create($record);
+        }
+        foreach ([1, 2] as $semester) {
+            $snapshot = app(\App\Services\KbmPlanner::class)->build(['semester' => $semester, 'start_time' => '19:30']);
+            $rows = collect($snapshot['sessions'])->where('rombel', 'smp');
+            $units = $rows->pluck('targets')->flatten(1)->where('grade', 'smp_7');
+            $this->assertFalse($units->contains(fn ($t) => str_starts_with($t['unit'], 'Sumber:')));
+            foreach (['quran', 'hadits'] as $pos) {
+                $core = $units->where('pos', $pos);
+                $this->assertCount($rows->count(), $core);
+                $this->assertEqualsWithDelta(1, $core->sum(fn ($t) => ($t['portion'][1] - $t['portion'][0]) / $t['portion'][2]), 0.000001);
+            }
+            $this->assertGreaterThan(4, $units->where('pos', 'other')->pluck('category')->unique()->count());
+        }
+    }
+
     public function test_gaps_and_bad_dates_block_publication(): void
     {
         $this->token($this->staff('admin')->createToken('admin')->plainTextToken);
