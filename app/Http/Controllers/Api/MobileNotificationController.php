@@ -105,6 +105,8 @@ final class MobileNotificationController extends Controller
             ->pluck('group_id')->filter()->unique()->all()) : [];
         $threads = [];
         foreach ($items as $item) {
+            $item->title = \App\Services\KbmEvidence::display($item->title);
+            $item->body = \App\Services\KbmEvidence::display($item->body);
             $item->target = null;
             $item->important = false;
             if ($item->category === 'announcement') {

@@ -437,6 +437,28 @@ class KbmMobileTest extends TestCase
         }
     }
 
+    public function test_historical_titles_and_export_tables_match_flutter_display_copy(): void
+    {
+        foreach (['Muraja’ah hafalan','MUROJA`AH','Muraajaʼah','Muroja-ah','Murojaah Deres hafalan','Deres hafalan hafalan'] as $old) {
+            $this->assertSame('A: Deres hafalan!', \App\Services\KbmEvidence::display("A: $old!"));
+        }
+        foreach ([7,30,90] as $days) {
+            foreach (["hafalan_$days", "Hafalan $days hari", "Murojaah Deres hafalan ($days hari)"] as $old) {
+                $this->assertSame("Deres hafalan ($days hari)", \App\Services\KbmEvidence::display($old));
+            }
+        }
+        $detail = ['title'=>'Murojaah Deres hafalan','action'=>'murojaah',
+            'tasks'=>[['kind'=>'hafalan_30','due'=>'2027-02-01','done'=>false]],
+            'rubric'=>['accuracy'=>5,'fluency'=>4,'independence'=>3],
+            'rubric_guide'=>['criteria'=>['fluency'=>'Lancar','accuracy'=>'Muraja’ah hafalan']]];
+        $tables = \App\Services\KbmReportExport::tables(['metrics'=>[], 'students'=>[], 'details'=>[$detail],
+            'grades'=>[], 'duties'=>[], 'groups'=>[]]);
+        $this->assertSame(['Deres hafalan','Deres hafalan: 5','Lancar: 4','Kemandirian: 3'], $tables['Rubrik']['body'][0]['cells']);
+        $html = view('kbm.print', ['tables'=>$tables,'heading'=>'KBM'])->render();
+        $this->assertStringContainsString('Deres hafalan (30 hari)', $html);
+        $this->assertDoesNotMatchRegularExpression('/m[uo]r[oa]ja|Deres hafalan Deres|hafalan_/iu', $html);
+    }
+
     public function test_period_reports_export_and_follow_up_are_scoped(): void
     {
         [$input, $rows, $admin, $guru] = $this->publishedFixture();
@@ -525,6 +547,36 @@ class KbmMobileTest extends TestCase
         Notification::assertNothingSent();
     }
 
+    public function test_academic_room_inventory_references_and_publication(): void
+    {
+        [$input,$rows] = $this->publishedFixture();
+        $url = '/api/v1/kbm/drafts';
+        $input['rooms'] = [['name'=>'A','capacity'=>20],['name'=>'B','capacity'=>30]];
+        $input['capacity'] = 25;
+        $this->postJson($url,$input)->assertOk()->assertJsonPath('data.publishable',false);
+        $rows['sma']->update(['location'=>'B']);
+        $this->postJson($url,['rooms'=>[['name'=>'A','capacity'=>20],['name'=>'a','capacity'=>2]]] + $input)->assertUnprocessable();
+        MateriTarget::query()->update(['title'=>'Murojaah hafalan']);
+        $plan = $this->postJson($url,$input)->assertOk()->assertJsonPath('data.publishable',true)->json('data');
+        $slot = $plan['sessions'][2];
+        $target = $slot['targets'][0];
+        $this->assertSame('Deres hafalan',$target['title']);
+        $this->assertSame('tajwid',$target['rubric_guide']['domain']);
+        $this->assertNotSame($slot['room']['name'],$plan['sessions'][3]['room']['name']);
+        $patch = ['from_draft'=>$plan['id'],'room'=>['slot'=>$slot['slot'],'name'=>'B'],
+            'reference'=>['target'=>$target['key'],'value'=>['type'=>'bab','source'=>'Fixture','context'=>'Buku','from'=>2,'to'=>1]]];
+        $this->postJson($url,$patch)->assertUnprocessable()->assertJsonValidationErrors('reference');
+        $patch['reference']['value']['to'] = 2;
+        $new = $this->postJson($url,$patch)->assertOk()->assertJsonPath('data.sessions.2.room.capacity',25)
+            ->assertJsonPath('data.sessions.2.targets.0.reference.status','manual')->json('data.id');
+        $this->postJson($url,['from_draft'=>$new,'room'=>['slot'=>$plan['sessions'][3]['slot'],'name'=>'B']])->assertUnprocessable();
+        $this->postJson("$url/$new/publish",['confirm'=>true])->assertOk();
+        $this->assertDatabaseHas('teacher_schedule_sessions',['rombel'=>$slot['rombel'],'location'=>'B','start_time'=>'19:30:00']);
+        $published = collect($this->getJson('/api/v1/kbm/sessions?month=2027-02')->assertOk()->json('data'))->firstWhere('rombel',$slot['rombel']);
+        $this->assertSame('B',$published['room']['name']);
+        $this->assertSame('manual',$published['targets'][0]['reference']['status']);
+    }
+
     public function test_rubric_tasks_and_private_verified_snapshot(): void
     {
         [$input,$rows,$admin,$guru] = $this->publishedFixture();
@@ -565,6 +617,71 @@ class KbmMobileTest extends TestCase
         $this->postJson("$base/rapor",$verify)->assertOk();
         $this->postJson("$base/rapor",$verify)->assertConflict();
         $this->token($parent)->getJson($report)->assertJsonPath('data.rapor.status','verified')->assertJsonCount(4,'data.rapor.summary.details.0.tasks');
+        $sealed = DB::table('kbm_rapor')->value('snapshot');
+        $pdf = "$report&format=rapor&version=";
+        $this->getJson($pdf.$replacement)->assertOk()->assertHeader('Content-Type','application/pdf');
+        $adminUser = \Laravel\Sanctum\PersonalAccessToken::findToken($admin)->tokenable;
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,4,4));
+        $admin = $adminUser->createToken('fresh')->plainTextToken;
+        $parent = $child->createToken('fresh',['ortu'])->plainTextToken;
+        $this->token($parent);
+        $queue = "$base/reminders";
+        $notice = collect($this->getJson($queue)->assertOk()->assertDontSee('NotVisible')->json('data'))->firstWhere('kind','hafalan_90');
+        $this->assertSame('Deres hafalan (90 hari)', $notice['label']);
+        $this->assertNull($notice['action']);
+        $contact = "$base/sessions/{$notice['lesson']}/contact";
+        $fields = $pair+['task'=>$notice['task']];
+        $this->putJson($contact,$fields)->assertForbidden();
+        $pamong = $this->staff('teacher');
+        PamongPermission::create(['user_id'=>$pamong->id,'menu_permissions'=>['rpp_journals'],'crud_permissions'=>['rpp_journals'=>['view']]]);
+        $this->token($pamong->createToken('p')->plainTextToken)->putJson($contact,$fields)->assertNotFound();
+        DB::table('pamong_siswa')->insert(['pamong_id'=>$pamong->id,'siswa_id'=>$child->id]);
+        $this->putJson($contact,$fields)->assertOk();
+        $this->putJson($contact,$fields)->assertConflict();
+        $this->token($guru->createToken('g',['kbm:guru'])->plainTextToken)->getJson($queue)->assertOk()->assertJsonFragment(['contacted'=>true,'action'=>'complete']);
+        $this->putJson($path,$fields+['action'=>'complete'])->assertOk();
+        $this->getJson($queue)->assertDontSee($notice['task']);
+        $correct = $request+['id'=>$replacement,'action'=>'correct'];
+        $this->token($admin)->postJson("$base/rapor",$correct)->assertUnprocessable();
+        $correct['reason'] = 'Koreksi privat';
+        $revision = $this->postJson("$base/rapor",$correct)->assertOk()->assertJsonPath('data.version',2)->json('data.id');
+        $this->postJson("$base/rapor",$correct)->assertConflict();
+        $this->getJson($pdf.$revision.'&student='.$student)->assertNotFound();
+        $this->token($parent)->getJson($report)->assertJsonPath('data.rapor.id',$replacement)->assertDontSee('Koreksi privat');
+        $verify['id'] = $revision;
+        $this->token($admin)->postJson("$base/rapor",$verify)->assertOk()->assertJsonPath('data.history.1.reason','Koreksi privat');
+        $this->getJson($pdf.$replacement.'&student='.$student)->assertOk();
+        $this->token($parent)->getJson($report)->assertJsonPath('data.rapor.id',$revision)->assertDontSee('Koreksi privat');
+        $this->getJson($pdf.$replacement)->assertNotFound();
+        $this->getJson($pdf.$revision)->assertOk();
+        $this->assertSame($sealed,DB::table('kbm_rapor')->value('snapshot'));
+        Notification::assertNothingSent();
+    }
+
+    public function test_reminders_keep_other_lessons_and_exclude_replaced_assessments(): void
+    {
+        [$input,$rows,$admin] = $this->publishedFixture();
+        MateriTarget::where('target_grade','smp_7')->update(['category'=>'hafalan','description'=>'one','title'=>'Murojaah']);
+        $child = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
+        $base = '/api/v1/kbm';
+        $draft = $this->postJson("$base/drafts",$input)->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish",['confirm'=>true])->assertOk();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,2,8));
+        $lessons = DB::table('kbm_lessons as l')->join('teacher_schedule_sessions as s','s.id','=','l.session_id')
+            ->where('s.rombel','smp')->orderBy('s.session_date')->get(['l.id','l.targets','s.session_date']);
+        $this->assertCount(2,$lessons);
+        $target = collect(json_decode($lessons[0]->targets,true))->firstWhere('grade','smp_7');
+        foreach ([$lessons[0],$lessons[0],$lessons[1]] as $lesson) {
+            $this->assertTrue(collect(json_decode($lesson->targets,true))->contains('key',$target['key']));
+            app(\App\Services\KbmEvidence::class)->save(['action'=>'assessment','rating'=>4],
+                ['lesson_id'=>$lesson->id,'siswa_id'=>$child->id,'guru_id'=>$rows['smp']->mainAssignment()->teacher->user_id,
+                    'created_at'=>now(),'updated_at'=>now()], $target,substr($lesson->session_date,0,10));
+        }
+        $feed = collect($this->token($child->createToken('s',['siswa'])->plainTextToken)->getJson("$base/reminders")
+            ->assertOk()->assertDontSee('Murojaah')->json('data'))->whereNotNull('task');
+        $this->assertCount(3,$feed);
+        $this->assertCount(2,$feed->where('lesson',$lessons[0]->id)->where('overdue',true));
+        $this->assertCount(1,$feed->where('lesson',$lessons[1]->id)->where('overdue',false));
     }
 
     public function test_gaps_and_bad_dates_block_publication(): void

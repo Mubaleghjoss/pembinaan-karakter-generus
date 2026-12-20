@@ -15,7 +15,7 @@
 <section class="pkg-card space-y-3 p-4">
     <h2 class="font-semibold">{{ $report['from'] }} sampai {{ $report['to'] }}</h2>
     <p>Tugas adalah jadwal, bukan presensi. Menit-kelas paralel bukan jam guru. Tanpa pemetaan: {{ $report['unmapped'] }} sesi. Tanda - berarti bukti belum tersedia.</p>
-    <p>Penilaian hanya dari sesi selesai dalam periode. Pilih nama untuk rincian. Saran per {{ $report['as_of'] }}: rotasi untuk yang belum dinilai, remedial untuk nilai 1–2 (7 hari), murojaah untuk nilai 3–5 (14 hari). Bukan keputusan kelulusan.</p>
+    <p>Penilaian hanya dari sesi selesai dalam periode. Pilih nama untuk rincian. Saran per {{ $report['as_of'] }}: rotasi untuk yang belum dinilai, remedial untuk nilai 1–2 (7 hari), Deres hafalan untuk nilai 3–5 (14 hari). Bukan keputusan kelulusan.</p>
     <div class="flex flex-wrap gap-2">
         @foreach(['pdf'=>'Unduh PDF','xlsx'=>'Unduh Excel'] as $format=>$label)
             <a class="btn-secondary" href="{{ route($base.'report', $filters + ['format'=>$format]) }}">{{ $label }}</a>
@@ -31,9 +31,7 @@
 @endif
 @if($report['details'])
 <section class="pkg-card p-4"><h2 class="font-semibold">Tindak lanjut tersimpan</h2>
-    @foreach($report['details'] as $item)
-        @foreach($item['tasks'] as $task)<p>{{ $item['title'] }} · {{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
-    @endforeach
+    <p>Tugas dari penilaian terakhir tercantum dalam tabel jika tersedia.</p>
     <p>Untuk rapor pilih periode semester dan satu siswa.</p>
 </section>
 @endif
@@ -54,23 +52,47 @@
 @if(array_key_exists('rapor',$report))
 <section class="pkg-card space-y-3 p-4"><h2 class="font-semibold">Rapor semester</h2>
     @if($card = $report['rapor'])
-        <p>{{ $card['status']==='draft' ? 'Draf' : 'Terverifikasi' }} · {{ $card['summary']['student']['name'] }} · {{ $card['summary']['student']['assessed'] }}/{{ $card['summary']['student']['possible'] }} dinilai</p>
-        @foreach($card['summary']['details'] as $item)
-            <p>{{ $item['title'] }}: {{ $item['rating'] ?? 'Belum dinilai' }}
-                @if($item['rubric']) · Ketepatan {{ $item['rubric']['accuracy'] }}, kelancaran {{ $item['rubric']['fluency'] }}, kemandirian {{ $item['rubric']['independence'] }} @endif
+        @foreach(array_filter([$card,$card['correction'] ?? null]) as $version)
+        <p>Versi {{ $version['version'] }} · {{ $version['status']==='draft' ? 'Draf' : 'Terverifikasi' }} · {{ $version['summary']['student']['name'] }} · {{ $version['summary']['student']['assessed'] }}/{{ $version['summary']['student']['possible'] }} dinilai</p>
+        @foreach($version['summary']['details'] as $item)
+            <p>{{ \App\Services\KbmEvidence::display($item['title']) }}: {{ $item['rating'] ?? 'Belum dinilai' }}
+                @if($item['rubric'])
+                    @foreach($item['rubric_guide']['criteria'] ?? ['accuracy'=>'Ketepatan','fluency'=>'Kelancaran','independence'=>'Kemandirian'] as $axis=>$label)
+                        · {{ $label }} {{ $item['rubric'][$axis] }}
+                    @endforeach
+                @endif
             </p>
-            @foreach($item['tasks'] as $task)<p>{{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
+            @foreach($item['tasks'] as $task)<p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
         @endforeach
+        @endforeach
+        @if($card['status']==='verified')
+            <a class="btn-secondary" href="{{ route($base.'report',$filters+['format'=>'rapor','version'=>$card['id']]) }}">Unduh PDF rapor terverifikasi</a>
+            @if($role==='admin')
+                @foreach($card['history'] as $entry)
+                    <p>Versi {{ $entry['version'] }} · {{ ['draft'=>'Draf','verified'=>'Terverifikasi','superseded'=>'Draf diganti'][$entry['status']] }} · {{ \App\Services\KbmEvidence::display($entry['reason'] ?? '') }}
+                        @if($entry['status']==='verified')<a class="underline" href="{{ route($base.'report',$filters+['format'=>'rapor','version'=>$entry['id']]) }}">Unduh PDF</a>@endif
+                    </p>
+                @endforeach
+                <form method="post" action="{{ route('staff.kbm.rapor') }}">
+                    @csrf
+                    <input type="hidden" name="student" value="{{ $report['students'][0]['student'] }}">
+                    <input type="hidden" name="date" value="{{ $report['from'] }}">
+                    <input type="hidden" name="id" value="{{ $card['correction']['id'] ?? $card['id'] }}">
+                    <label>Alasan koreksi<input class="pkg-field" required maxlength="500" name="reason"></label>
+                    <button class="btn-secondary" name="action" value="correct">Susun draf koreksi dari bukti terkini</button>
+                </form>
+            @endif
+        @endif
     @else <p class="pkg-empty-state">Belum ada rapor yang tersedia.</p> @endif
-    @if($role==='admin' && (!$card || $card['status']==='draft'))
+    @if($role==='admin' && (!$card || $card['status']==='draft' || isset($card['correction'])))
         <form method="post" action="{{ route('staff.kbm.rapor') }}">
             @csrf
             <input type="hidden" name="student" value="{{ $report['students'][0]['student'] }}">
             <input type="hidden" name="date" value="{{ $report['from'] }}">
-            <button class="btn-secondary" name="action" value="draft">Susun ulang draf</button>
+            @unless(isset($card['correction']))<button class="btn-secondary" name="action" value="draft">Susun ulang draf</button>@endunless
             @if($card)
-                <input type="hidden" name="id" value="{{ $card['id'] }}">
-                <button class="btn-primary" name="action" value="verify">Verifikasi dan kunci permanen</button>
+                <input type="hidden" name="id" value="{{ $card['correction']['id'] ?? $card['id'] }}">
+                <button class="btn-primary" name="action" value="verify">Verifikasi dan kunci permanen (terbitkan)</button>
             @endif
         </form>
     @endif

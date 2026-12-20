@@ -1368,6 +1368,7 @@ foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'gur
                 Route::put('sesi/{id}/ruang', 'saveRoom')->whereUuid('id')->name('room');
             }
             if ($portal === 'staff') {
+                Route::put('sesi/{id}/dampingi','saveContact')->whereUuid('id')->middleware('throttle:30,1')->name('contact');
                 Route::post('rapor','saveCard')->middleware('throttle:30,1')->name('rapor');
                 Route::get('rencana', 'wizard')->name('wizard');
                 Route::post('rencana', 'draft')->middleware('throttle:10,1')->name('draft');

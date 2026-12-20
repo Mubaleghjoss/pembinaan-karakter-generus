@@ -63,6 +63,9 @@ final class KbmWebController extends KbmController
     {
         $role = $this->role($request);
         $portal = in_array($role, ['guru', 'siswa', 'ortu'], true) ? $role : 'staff';
+        if (in_array($section, ['calendar','recap'], true)) {
+            $data['reminders'] = $this->reminders($request)->getData(true)['data'];
+        }
         return response()->view('kbm.page', $data + compact('role', 'section') + [
             'layout' => 'layouts.'.($portal === 'staff' ? 'app' : $portal),
             'base' => $portal.'.kbm.', 'today' => now('Asia/Jakarta')->toDateString(),
@@ -126,6 +129,12 @@ final class KbmWebController extends KbmController
         return to_route(str_replace('.duty','.show',$request->route()->getName()),$id)->with('success','Tugas diperbarui.');
     }
 
+    public function saveContact(Request $request, string $id)
+    {
+        $this->contact($this->form($request),$id);
+        return to_route('staff.kbm.index')->with('success','Pendampingan tercatat.');
+    }
+
     public function saveCard(Request $request)
     {
         $this->rapor($this->form($request));
@@ -179,6 +188,15 @@ final class KbmWebController extends KbmController
         $form->validate(['group_lines' => 'nullable|string|max:16000', 'holidays' => 'nullable|string|max:4000', 'changes' => 'nullable|string|max:6000',
             'minutes' => 'required|array', 'material_pos' => 'sometimes|array']);
         $lines = fn ($key) => preg_split('/\R/', trim((string) $form->input($key)), -1, PREG_SPLIT_NO_EMPTY);
+        $form->validate(['room_lines'=>'nullable|string|max:5000']);
+        $rooms = [];
+        foreach ($lines('room_lines') as $line) {
+            if (!preg_match('/^(.+?)\s+(\d+)$/u',trim($line),$match)) {
+                throw ValidationException::withMessages(['rooms'=>'Gunakan nama ruang diikuti kapasitas per baris.']);
+            }
+            $rooms[] = ['name'=>$match[1],'capacity'=>(int)$match[2]];
+        }
+        $form->merge(compact('rooms'));
         $groups = [];
         foreach ($lines('group_lines') as $line) {
             $parts = preg_split('/\s+/', trim($line));
@@ -206,7 +224,14 @@ final class KbmWebController extends KbmController
     {
         $plan = $this->preview($request, $id)['data'];
         $slots = [];
-        foreach ($plan['sessions'] as $session) {
+        $seen = [];
+        foreach ($plan['sessions'] as $i=>$session) {
+            foreach ($session['targets'] as $j=>$target) {
+                if (isset($target['key']) && !isset($seen[$target['key']])) {
+                    $seen[$target['key']] = true;
+                    $plan['sessions'][$i]['targets'][$j]['first_occurrence'] = true;
+                }
+            }
             if ($session['editable']) {
                 $slots[] = $session['slot'];
             }

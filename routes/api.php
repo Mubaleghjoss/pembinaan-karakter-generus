@@ -84,6 +84,8 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::prefix('kbm')->controller(KbmController::class)->group(function () {
         Route::get('reports', 'reports')->middleware('throttle:30,1');
         Route::post('rapor', 'rapor')->middleware('throttle:30,1');
+        Route::get('reminders','reminders')->middleware('throttle:30,1');
+        Route::put('sessions/{id}/contact','contact')->whereUuid('id')->middleware('throttle:30,1');
         Route::match(['get','put'], 'sessions/{id}/duty', 'duty')->whereUuid('id');
         Route::get('schedule', 'schedule');
         Route::get('sessions/{id?}', 'sessions')->whereUuid('id');

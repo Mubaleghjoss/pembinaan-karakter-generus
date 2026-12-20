@@ -47,6 +47,9 @@ final class KbmReport
         $now = now('Asia/Jakarta');
         $asOf = min($to, $now->toDateString());
         $groups = $byGrade = $targets = $ratings = [];
+        $reminders = [];
+        $queue = $input['reminders'] ?? false;
+        $people = $queue ? $roster->mapWithKeys(fn ($s,$key) => [$s->id => ['student'=>$key,'name'=>$s->nama,'grade'=>$s->school_grade]]) : [];
         $total = self::EMPTY;
         $unmapped = 0;
         $ids = $roster->pluck('id')->all();
@@ -57,6 +60,11 @@ final class KbmReport
                 ->get(['lesson_id','grade','pos','percent'])->keyBy(fn ($d) => "$d->lesson_id:$d->grade:$d->pos");
             $scores = DB::table('kbm_assessments')->whereIn('lesson_id', $lessons)->whereIntegerInRaw('siswa_id', $ids)
                 ->orderBy('id')->get(['id','rubric','lesson_id','siswa_id','target','rating'])->groupBy('lesson_id');
+            if ($queue) {
+                $open = DB::table('kbm_followups as f')->leftJoin('kbm_followup_contacts as c','c.task_id','=','f.id')
+                    ->whereIntegerInRaw('assessment_id', $scores->collapse()->pluck('id')->all())->whereNull('completed_at')
+                    ->where('due','<=',$now->toDateString())->get(['f.*','c.contacted_at'])->groupBy('assessment_id');
+            }
             foreach ($batch as $r) {
                 $minutes = json_decode($r->minutes ?? 'null', true);
                 if (!$minutes) {
@@ -87,12 +95,22 @@ final class KbmReport
                     }
                     $key = $t['key'];
                     $mapped[$key] = $t['grade'];
-                    $targets[$t['grade']][$key] ??= ['target'=>$key,'title'=>$t['title'],'pos'=>$t['pos'],'first'=>$date];
+                    $targets[$t['grade']][$key] ??= ['target'=>$key,'title'=>KbmEvidence::display($t['title']),'pos'=>$t['pos'],'first'=>$date,
+                        'rubric_guide'=>KbmAcademic::guide($t),'reference'=>$t['reference'] ?? null];
                     $targets[$t['grade']][$key]['last'] = $date;
                 }
-                foreach ($scores->get($r->uuid, []) as $a) {
+                // Revisions supersede inside one lesson, not across the year.
+                foreach (collect($scores->get($r->uuid, []))->keyBy(fn ($a) => $a->siswa_id.':'.$a->target) as $a) {
                     if (isset($mapped[$a->target])) {
-                        $ratings[$mapped[$a->target]][$a->siswa_id][$a->target] = [$a->rating, $date, $a->id, $a->rubric];
+                        $grade = $mapped[$a->target];
+                        $ratings[$grade][$a->siswa_id][$a->target] = [$a->rating, $date, $a->id, $a->rubric];
+                        if ($queue && $a->rating && $people[$a->siswa_id]['grade'] === $grade) {
+                            foreach ($open->get($a->id, []) as $task) {
+                                $reminders[] = $people[$a->siswa_id] + ['lesson'=>$r->uuid,'date'=>$date,'target'=>$a->target,
+                                    'title'=>$targets[$grade][$a->target]['title'],'assessment'=>KbmEvidence::key($a->id),
+                                    'task'=>$task->id,'kind'=>$task->kind,'due'=>$task->due,'contacted'=>$task->contacted_at !== null];
+                            }
+                        }
                     }
                 }
             }
@@ -117,6 +135,10 @@ final class KbmReport
                     default => 'murojaah',
                 };
                 $due = CarbonImmutable::parse($rated ?? $target['first'])->addDays($action === 'murojaah' ? 14 : 7)->toDateString();
+                if ($queue && $due <= $now->toDateString()) {
+                    $reminders[] = $people[$s->id] + ['target'=>$key,'title'=>$target['title'],'kind'=>$action,'due'=>$due,
+                        'lesson'=>null,'date'=>null,'assessment'=>null,'task'=>null,'contacted'=>false];
+                }
                 $overdue = $due < $asOf;
                 $summary['overdue'] += (int) $overdue;
                 if ($action !== 'murojaah' || $due <= $asOf) {
@@ -132,6 +154,14 @@ final class KbmReport
                 $counts[$grade][$k] = ($counts[$grade][$k] ?? 0) + $v;
                 $counts['all'][$k] = ($counts['all'][$k] ?? 0) + $v;
             }
+        }
+        if ($queue) {
+            return collect($reminders)->sortBy('due')->values()->map(fn ($item) => ['title'=>KbmEvidence::display($item['title'])] + $item + [
+                'label'=>KbmEvidence::label($item['kind']), 'overdue'=>$item['due'] < $now->toDateString(),
+                'action'=>!$item['task'] ? null : match ($role) {
+                    'guru'=>'complete', 'teacher'=>$item['contacted'] ? null : 'contact', default=>null,
+                },
+            ])->all();
         }
         foreach ($grades as $g) {
             $byGrade[$g] = ($byGrade[$g] ?? ['grade'=>$g] + self::EMPTY) + $this->metrics($counts[$g] ?? []);

@@ -57,7 +57,10 @@ final class KbmPlanner
             ->filter(fn ($t) => $t->canServeRole('main') && (! $t->user_id || ($t->user?->isActive() && ! $t->user->isLocked())))
             ->keyBy('id');
         $capacity = (int)($settings['capacity'] ?? 0);
-        $counts = $capacity ? $lock(\App\Models\Siswa::active()->whereIn('school_grade',KbmTargets::GRADES))->pluck('school_grade')->countBy()->all() : [];
+        $rooms = KbmSpaces::inventory($settings['rooms'] ?? [], $capacity);
+        $roomLocks = $settings['room_locks'] ?? [];
+        $references = $settings['references'] ?? [];
+        $counts = ($capacity || $rooms) ? $lock(\App\Models\Siswa::active()->whereIn('school_grade',KbmTargets::GRADES))->pluck('school_grade')->countBy()->all() : [];
         $busy = $load = $classes = $slots = [];
         $existing = $lock(TeacherScheduleSession::where('session_date', '>=', $from)->where('session_date', '<', $until))
             ->with(['assignments' => $lock])->orderBy('id')->get();
@@ -149,6 +152,38 @@ final class KbmPlanner
             if (! $period) {
                 uksort($pool, fn ($a, $b) => [!isset($pinned[$a]), $pool[$a]->count()] <=> [!isset($pinned[$b]), $pool[$b]->count()]);
             }
+            $prefix = $date.'@'.substr($start,0,5).'@';
+            $availableRooms = $rooms;
+            $assignedRooms = [];
+            if ($rooms) {
+                foreach ($slots[$date] ?? [] as $other=>$records) {
+                    foreach ($records as $record) {
+                        if ($record->status !== 'scheduled' || !trim((string)$record->location)
+                            || self::clock($record->start_time) >= $end || self::clock($record->end_time) <= $start) {
+                            continue;
+                        }
+                        $key = mb_strtolower(trim(preg_replace('/\s+/u',' ', $record->location)));
+                        if ($period && in_array($other,$groups,true) && self::clock($record->start_time) === $start
+                            && self::clock($record->end_time) === $end) {
+                            if (!isset($rooms[$key]) || isset($assignedRooms[$other])) {
+                                $gaps[] = $prefix.$other.': periksa ruang sesi tetap di inventaris';
+                            } else {
+                                $assignedRooms[$other] = $rooms[$key];
+                            }
+                        }
+                        if (isset($rooms[$key]) && !isset($availableRooms[$key])) {
+                            $gaps[] = $prefix.'ruang sesi tetap bentrok';
+                        }
+                        unset($availableRooms[$key]);
+                    }
+                }
+                foreach ($groups as $group) {
+                    if (isset($immutable[$date], $roomLocks[$prefix.$group])) {
+                        throw ValidationException::withMessages(['room'=>'Ruang sesi tetap tidak dapat diganti.']);
+                    }
+                }
+                $assignedRooms += KbmSpaces::assign(array_diff($groups,array_keys($assignedRooms)),$prefix,$counts,$availableRooms,$roomLocks,$gaps);
+            }
             $placed = [];
             foreach ($pool as $group => $choices) {
                 if (isset($pinned[$group])) {
@@ -205,28 +240,39 @@ final class KbmPlanner
                 foreach (['smp', 'sma'] as $level) {
                     foreach ($units[$level][$index] ?? [] as $unit) {
                         if (in_array($unit['grade'], $grades, true) && isset($minutes[$unit['pos'] ?? 'other'])) {
+                            if (isset($unit['key'], $settings['references'][$unit['key']])) {
+                                $unit['reference'] = KbmAcademic::reference($unit, $settings['references'][$unit['key']]);
+                                unset($references[$unit['key']]);
+                            }
                             $targets[] = $unit;
                         }
                     }
                 }
                 $room = [];
-                if ($capacity) {
+                if ($capacity || $rooms) {
                     $size = array_sum(array_intersect_key($counts,array_flip($grades)));
-                    if ($size > $capacity) {
+                    if (isset($assignedRooms[$group]) && $size > $assignedRooms[$group]['capacity']) {
+                        $gaps[] = "$slot: kapasitas ruang tidak cukup";
+                    } elseif ($capacity && $size > $capacity) {
                         $gaps[] = "$slot: kapasitas $size/$capacity";
                     }
                     $merge = null;
                     if ($teacher) {
                         $placed[$group] = [$teacher,$size];
-                    } elseif (!$period && !$conflicts && !$pin && !isset($immutable[$date])) {
+                    } elseif (!$period && !$conflicts && !isset($pinned[$group]) && !isset($immutable[$date])) {
                         foreach ($placed as $candidate=>[$assigned,$taken]) {
-                            if ($taken + $size <= $capacity && $choices->has($assigned->id)) {
+                            $max = $rooms ? ($assignedRooms[$candidate]['capacity'] ?? 0) : $capacity;
+                            if ($taken + $size <= $max && $choices->has($assigned->id)) {
                                 $merge = $candidate;
+                                $placed[$candidate][1] += $size;
                                 break;
                             }
                         }
                     }
                     $room = ['headcount'=>$size,'merge_with'=>$merge];
+                    if ($rooms) {
+                        $room['room'] = $assignedRooms[$group] ?? null;
+                    }
                 }
                 $sessions[] = $room + [
                     'date' => $date, 'semester' => $semester, 'rombel' => $group,
@@ -236,6 +282,9 @@ final class KbmPlanner
                     'minutes' => $minutes, 'targets' => $targets,
                 ];
             }
+        }
+        if ($roomLocks || $references) {
+            throw ValidationException::withMessages(['from_draft'=>'Slot ruang atau target rujukan tidak ditemukan.']);
         }
         if ($pins) {
             throw ValidationException::withMessages(['pins' => 'Slot guru terkunci tidak ditemukan.']);
@@ -274,10 +323,14 @@ final class KbmPlanner
                 ]));
                 $session = TeacherScheduleSession::create([
                     'period_id' => $period->id, 'session_date' => $row['date'], 'rombel' => $row['rombel'],
+                    'location' => $row['room']['name'] ?? null,
                     'start_time' => self::clock($row['start_time']), 'end_time' => self::clock($row['end_time']), 'status' => 'scheduled',
                 ]);
                 $this->planner->createAssignment($session, $teachers[$row['profile']], 'main', 'kbm', true, $actor);
                 $sessionId = $session->id;
+            }
+            if (isset($row['room'])) {
+                $settings['published_rooms'][self::lessonId($sessionId)] = $row['room'];
             }
             DB::table('kbm_lessons')->insert([
                 'id' => self::lessonId($sessionId), 'plan_id' => $plan->id, 'session_id' => $sessionId,
@@ -289,6 +342,7 @@ final class KbmPlanner
             $period->updateQuietly(['status' => 'published', 'published_by' => $actor, 'published_at' => now()]);
         }
         DB::table('kbm_plans')->where('id', $plan->id)->update([
+            'settings'=>json_encode($settings, JSON_THROW_ON_ERROR),
             'published_term' => '2027-'.$settings['semester'], 'published_by' => $actor, 'published_at' => now(), 'updated_at' => now(),
         ]);
     }

@@ -179,7 +179,7 @@ final class KbmRoom
             }
             $students[] = compact('student', 'ratings') + ['name' => $s->nama, 'grade' => $s->school_grade, 'presence' => $attendance->get($s->id)];
         }
-        return compact('positions', 'deliveries', 'students') + ['targets' => $targets->values()->all(),
+        return compact('positions', 'deliveries', 'students') + ['targets' => $targets->map([KbmAcademic::class,'present'])->values()->all(),
             'can_write' => $role === 'guru' && $this->started($row),
             'metrics' => ['planned_grade_minutes' => array_sum($minutes) * count($grades), 'reported_grade_minutes' => $reported,
                 'delivered_grade_minutes' => $delivered, 'possible' => $possible, 'assessed' => $assessed,

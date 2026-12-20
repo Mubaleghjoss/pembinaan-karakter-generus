@@ -44,10 +44,10 @@ class KbmWebTest extends TestCase
     {
         $this->travelTo(now('Asia/Jakarta')->setDate(2026,12,1));
         $this->actingAs($this->staff('admin'));
-        $input = ['semester'=>'2','start_time'=>'19:30','minutes'=>KbmTargets::DEFAULTS,
+        $input = ['semester'=>'2','start_time'=>'19:30','minutes'=>KbmTargets::DEFAULTS,'room_lines'=>"Aula Barat 20\nTimur 30",
             'group_lines'=>"default 7+8+9,10+11+12\n2027-01-04:other 7+8+9+10+11+12"];
         $url = $this->post('/kbm/rencana', $input)->assertRedirect()->headers->get('Location');
-        $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Ganti atau kunci guru')->assertDontSee('Terbitkan jadwal');
+        $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Aula Barat')->assertSee('Penempatan ruang')->assertSee('Ganti atau kunci guru')->assertDontSee('Terbitkan jadwal');
         $next = $this->post('/kbm/rencana', ['from_draft'=>basename($url)])->assertRedirect()->headers->get('Location');
         $this->assertNotSame($url, $next);
         $this->get($next)->assertOk()->assertSee('K7-8-9-10-11-12');

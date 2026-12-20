@@ -21,6 +21,7 @@
     @if($section === 'error')
         <div class="pkg-card p-4" role="alert"><strong>Belum tersimpan.</strong> {{ $message }} Kembali dan periksa isian atau muat ulang jadwal.</div>
     @else
+        @if(isset($reminders)) @include('kbm.reminders') @endif
         @include('kbm.'.$section)
     @endif
 </div>

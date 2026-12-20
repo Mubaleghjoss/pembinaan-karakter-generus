@@ -3,6 +3,8 @@
     <h2 class="font-bold">1. Susun draf SMP dan SMA</h2>
     <p>Senin, Selasa, Jumat · Periksa jadwal guru dan hari libur sebelum menerbitkan.</p>
     <label class="block">Kapasitas tiap ruang (opsional, siswa aktif)<input class="pkg-field" type="number" min="1" max="1000" name="capacity"></label>
+    <label class="block">Daftar ruang (opsional, satu nama dan kapasitas per baris)<textarea name="room_lines" class="pkg-field" placeholder="Aula 40&#10;Ruang Barat 20">{{ old('room_lines') }}</textarea></label>
+    <p>Setiap rombel paralel mendapat ruang berbeda. Batas kapasitas di atas tetap berlaku jika lebih kecil. Periksa saran ruang dan lengkapi rujukan pada pratinjau.</p>
     <label class="block">Semester<select class="pkg-field" name="semester">
         <option value="2">2 · Januari–Juni</option><option value="1">1 · Juli–Desember</option>
     </select></label>
@@ -27,7 +29,7 @@
         <summary class="cursor-pointer">Tambahan materi PPG (opsional)</summary>
         @forelse($catalog as $item)
             <fieldset class="pkg-card-soft my-2 p-3">
-                <legend>{{ $item['title'] }}</legend>
+                <legend>{{ \App\Services\KbmEvidence::display($item['title']) }}</legend>
                 <div class="flex flex-wrap gap-3">
                     @foreach($grades as $grade)
                         <label><input type="checkbox" name="materials[{{ $grade }}][]" value="{{ $item['id'] }}" class="pkg-check"> {{ strtoupper($grade) }}</label>

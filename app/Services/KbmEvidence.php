@@ -64,8 +64,11 @@ final class KbmEvidence
         $query = DB::table('kbm_rapor')->where($key);
         $row = (clone $query)->when($change, fn ($q) => $q->lockForUpdate())->first();
         $summary = ['from'=>$report['from'],'to'=>$report['to'],'student'=>$report['students'][0],'details'=>$report['details']];
+        if ($row?->verified_at) {
+            return $this->versions($row, $summary, $admin, $change);
+        }
         if ($change) {
-            abort_if($row?->verified_at || !$summary['details'],409,'Rapor terkunci atau belum ada sesi selesai.');
+            abort_if($change['action'] === 'correct' || !$summary['details'],409,'Belum ada rapor terverifikasi atau sesi selesai.');
             if ($change['action'] === 'draft') {
                 // SQLite's limited update changes the selected columns to rowid.
                 // Keep the builder used to read the complete replacement card intact.
@@ -80,6 +83,76 @@ final class KbmEvidence
         if (!$row || (!$admin && !$row->verified_at)) {
             return null;
         }
-        return ['id'=>$row->id,'status'=>$row->verified_at ? 'verified' : 'draft','summary'=>Crypt::decrypt($row->snapshot)];
+        return $row->verified_at ? $this->versions($row, $summary, $admin, null)
+            : ['id'=>$row->id,'status'=>'draft','version'=>1,'summary'=>Crypt::decrypt($row->snapshot)];
+    }
+
+    // The caller serializes writes on the learner and original card. Never update a publication.
+    private function versions(object $original, array $summary, bool $admin, ?array $change): array
+    {
+        $query = DB::table('kbm_rapor_versions')->where('original_id', $original->id);
+        $history = (clone $query)->orderBy('id')->get();
+        $latest = $history->last();
+        if ($change) {
+            abort_unless($summary['details'] && ($latest?->uuid ?? $original->id) === ($change['id'] ?? null), 409, 'Muat ulang versi rapor.');
+            if ($change['action'] === 'correct') {
+                $query->insert(['uuid'=>(string) Str::uuid(), 'original_id'=>$original->id, 'previous_id'=>$change['id'],
+                    'reason'=>Crypt::encryptString($change['reason']), 'snapshot'=>Crypt::encrypt($summary),
+                    'created_by'=>$change['actor'], 'created_at'=>now()]);
+            } else {
+                abort_unless($change['action'] === 'verify' && $latest && !$latest->verified_at
+                    && Crypt::decrypt($latest->snapshot) == $summary, 409, 'Rapor terkunci atau bukti berubah. Susun koreksi baru.');
+                $query->where('uuid', $latest->uuid)->whereNull('verified_at')->update(['verified_at'=>now(),'verified_by'=>$change['actor']]);
+            }
+            $current = $this->versions($original, $summary, true, null);
+            return $current['correction'] ?? $current;
+        }
+        $published = $history->last(fn ($v) => $v->verified_at !== null);
+        $card = ['id'=>$published?->uuid ?? $original->id,'status'=>'verified',
+            'version'=>$published ? $history->search($published, true) + 2 : 1,
+            'summary'=>Crypt::decrypt($published?->snapshot ?? $original->snapshot)];
+        if ($admin) {
+            $card['history'] = [['id'=>$original->id,'version'=>1,'status'=>'verified','reason'=>null]];
+            foreach ($history as $i=>$v) {
+                $card['history'][] = ['id'=>$v->uuid,'version'=>$i+2,'reason'=>Crypt::decryptString($v->reason),
+                    'status'=>$v->verified_at ? 'verified' : ($v === $latest ? 'draft' : 'superseded')];
+            }
+            $card['correction'] = $latest && !$latest->verified_at
+                ? ['id'=>$latest->uuid,'version'=>$history->count()+1,'status'=>'draft','summary'=>Crypt::decrypt($latest->snapshot)] : null;
+        }
+        return $card;
+    }
+
+    public static function displayCard(?array $card): ?array
+    {
+        if ($card === null) {
+            return null;
+        }
+        foreach ($card['summary']['details'] ?? [] as $index=>$detail) {
+            $card['summary']['details'][$index]['title'] = self::display($detail['title']);
+        }
+        if (isset($card['correction'])) {
+            $card['correction'] = self::displayCard($card['correction']);
+        }
+        return $card;
+    }
+
+    /** Normalize historical display copy only, never keys or persisted snapshots. */
+    public static function display(string $text): string
+    {
+        $text = preg_replace('/(?<![a-z0-9])(?:m[ou]r[oa]a?ja[\x27’‘`ʼʻʿ-]?a?h?|deres\s+hafalan)(?:[ _\t]+hafalan)*(?![a-z0-9])/iu',
+            'Deres hafalan', $text) ?? $text;
+        $text = preg_replace_callback('/\b(?:deres\s+)?hafalan(?:_|\s+(?=(?:7|30|90)\s+hari\b))(7|30|90)(?:\s+hari)?\b/iu',
+            fn ($match) => self::label('hafalan_'.$match[1]), $text) ?? $text;
+        return preg_replace('/(?:Deres hafalan[ \t]+)+Deres hafalan/', 'Deres hafalan', $text) ?? $text;
+    }
+
+    public static function label(string $code): string
+    {
+        return match ($code) {
+            'rotation'=>'Rotasi', 'remedial'=>'Remedial', 'murojaah'=>'Deres hafalan',
+            'hafalan_7'=>'Deres hafalan (7 hari)', 'hafalan_30'=>'Deres hafalan (30 hari)',
+            'hafalan_90'=>'Deres hafalan (90 hari)', default=>'Tindak lanjut',
+        };
     }
 }

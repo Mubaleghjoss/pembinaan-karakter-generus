@@ -58,7 +58,7 @@
         @endif
         @forelse($person['ratings'] as $score)
             <div class="pkg-card-soft space-y-2 p-3">
-                <strong>{{ $labels[$targets[$score['target']]['pos']] }} · {{ $targets[$score['target']]['title'] }} · Nilai sesi: {{ $score['rating'] ?? '—' }}</strong>
+                <strong>{{ $labels[$targets[$score['target']]['pos']] }} · {{ \App\Services\KbmEvidence::display($targets[$score['target']]['title']) }} · Nilai sesi: {{ $score['rating'] ?? '—' }}</strong>
                 @foreach($score['history'] as $attempt)
                     <p class="text-sm">{{ $attempt['at'] }} · {{ $attempt['lesson'] === $id ? 'Sesi ini' : 'Sesi lain' }}: {{ $attempt['rating'] ?? 'Dihapus' }}</p>
                 @endforeach
@@ -83,7 +83,8 @@
                             @csrf @method('PUT')
                             <input type="hidden" name="student" value="{{ $person['student'] }}">
                             <input type="hidden" name="target" value="{{ $score['target'] }}">
-                            @foreach(['accuracy'=>'Ketepatan','fluency'=>'Kelancaran','independence'=>'Kemandirian'] as $key=>$label)
+                            <p>Panduan pengamatan lokal, bukan standar resmi. Nilai sesuai bukti: 1 masih perlu banyak bantuan, 5 konsisten mandiri.</p>
+                            @foreach($targets[$score['target']]['rubric_guide']['criteria'] as $key=>$label)
                                 <label>{{ $label }} (1–5)<input class="pkg-field" type="number" min="1" max="5" required name="rubric[{{ $key }}]"></label>
                             @endforeach
                             <label><input class="pkg-check" type="checkbox" required name="verified" value="1"> Saya sudah memeriksa nilai</label>
@@ -91,10 +92,14 @@
                         </form>
                     </details>
                 @endif
-                @if($score['rubric'])<p>Ketepatan / kelancaran / kemandirian: {{ $score['rubric']['accuracy'] }} / {{ $score['rubric']['fluency'] }} / {{ $score['rubric']['independence'] }}</p>@endif
+                @if($score['rubric'])
+                    @foreach($targets[$score['target']]['rubric_guide']['criteria'] as $axis=>$label)
+                        <p>{{ $label }}: {{ $score['rubric'][$axis] }}</p>
+                    @endforeach
+                @endif
                 @if($score['assessment'])
                     @foreach($score['tasks'] as $task)
-                        <p>{{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>
+                        <p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>
                     @endforeach
                     @if($write)
                         <form method="post" action="{{ route($base.'room',$id) }}">
@@ -112,7 +117,7 @@
                                     <input type="hidden" name="target" value="{{ $score['target'] }}">
                                     <input type="hidden" name="assessment" value="{{ $score['assessment'] }}">
                                     <input type="hidden" name="task" value="{{ $task['id'] }}">
-                                    <button class="btn-secondary" name="action" value="complete">Tandai selesai: {{ str_replace('_',' ',$task['kind']) }}</button>
+                                    <button class="btn-secondary" name="action" value="complete">Tandai selesai: {{ \App\Services\KbmEvidence::label($task['kind']) }}</button>
                                 </form>
                             @endif
                         @endforeach
