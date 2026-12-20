@@ -26,6 +26,9 @@ class TeacherSchedulePlanner
 
         return DB::transaction(function () use ($period, $actorId) {
             $period = TeacherSchedulePeriod::query()->lockForUpdate()->findOrFail($period->id);
+            if ($period->status === 'published') {
+                throw ValidationException::withMessages(['month' => 'Jadwal sudah diterbitkan.']);
+            }
             $monthStart = $period->month->copy()->startOfMonth();
             $monthEnd = $period->month->copy()->endOfMonth();
             $templates = TeacherScheduleTemplate::query()

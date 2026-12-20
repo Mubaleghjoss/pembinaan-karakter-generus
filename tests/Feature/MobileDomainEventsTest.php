@@ -98,11 +98,21 @@ class MobileDomainEventsTest extends MobileNotificationTest
         $this->assertSame(2, $this->rows('material')->count());
     }
 
+    public function test_guru_receives_legacy_events_but_cannot_open_staff_inbox(): void
+    {
+        $this->checkTeachingTransitions('guru');
+    }
+
     public function test_rpp_period_and_streak_transitions(): void
+    {
+        $this->checkTeachingTransitions('teacher');
+    }
+
+    private function checkTeachingTransitions(string $role): void
     {
         $this->start();
         $admin = $this->staff();
-        $teacher = $this->staff('guru');
+        $teacher = $this->staff($role);
         $student = Siswa::factory()->create();
         $points = \App\Models\SiswaPoint::create(['siswa_id' => $student->id, 'character_streak' => 6, 'last_character_date' => today()->subDay()]);
         $points->update(['character_streak' => 7, 'last_character_date' => today()]);
@@ -124,6 +134,19 @@ class MobileDomainEventsTest extends MobileNotificationTest
         $session->assignments()->create(['teacher_profile_id' => $profile->id, 'role' => 'main', 'confirmation_token_hash' => 'dummy', 'confirmation_token_encrypted' => 'dummy']);
         $period->update(['status' => 'published', 'published_at' => now()]);
         $this->assertSame([$teacher->id, $teacher->id], $this->rows('material')->where('account_role', 'staff')->pluck('account_id')->all());
+        if ($role === 'guru') {
+            $this->asAccount($teacher)->getJson('/api/v1/notifications')->assertForbidden();
+            $this->getJson('/api/v1/notifications/context/rpp/'.$item->id)->assertForbidden();
+            $this->getJson('/api/v1/notifications/context/teaching_period/'.$period->id)->assertForbidden();
+            $events = DB::table(Inbox::INBOX.' as i')->join('mobile_domain_events as e', 'i.event_hash', '=', 'e.event_hash')
+                ->where('i.account_role', 'staff')->where('i.account_id', $teacher->id)->orderByDesc('i.id')->get();
+            $service = app(MobileDomainEvents::class);
+            $this->assertSame(['type' => 'teaching_period', 'id' => $period->id], $service->target($events[0], $events[0]));
+            $this->assertSame(['type' => 'rpp', 'id' => $item->id], $service->target($events[1], $events[1]));
+            $session->assignments()->update(['confirmation_status' => 'declined']);
+            $this->assertNull($service->target($events[0], $events[0]));
+            return;
+        }
         $this->asAccount($teacher)->getJson('/api/v1/notifications')->assertJsonPath('data.0.target', ['type' => 'teaching_period', 'id' => $period->id])
             ->assertJsonPath('data.1.target', ['type' => 'rpp', 'id' => $item->id]);
         $context = '/api/v1/notifications/context/';

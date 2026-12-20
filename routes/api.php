@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\FaceAttendanceController;
 use App\Http\Controllers\Api\GameController;
 use App\Http\Controllers\Api\GamifikasiController;
 use App\Http\Controllers\Api\KarakterLuhurController;
+use App\Http\Controllers\Api\KbmController;
 use App\Http\Controllers\Api\KelasController;
 use App\Http\Controllers\Api\KelasSekolahController;
 use App\Http\Controllers\Api\MateriController;
@@ -80,6 +81,15 @@ Route::prefix('v1')->group(function () {
 
 // Protected routes
 Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
+    Route::prefix('kbm')->controller(KbmController::class)->group(function () {
+        Route::get('sessions/{id?}', 'sessions')->whereUuid('id');
+        Route::put('sessions/{id}/journal', 'journal')->whereUuid('id');
+        Route::get('catalog', 'catalog');
+        Route::post('drafts', 'generate')->middleware('throttle:10,1');
+        Route::get('drafts/{id}', 'preview')->whereUuid('id');
+        Route::post('drafts/{id}/publish', 'publish')->whereUuid('id');
+    });
+
     // Native face profile management; scan is also authenticated above.
     Route::get('/presensi-wajah/profile', [FaceAttendanceController::class, 'profile']);
     Route::post('/presensi-wajah/enroll', [FaceAttendanceController::class, 'enroll'])

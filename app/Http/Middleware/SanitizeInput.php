@@ -21,6 +21,8 @@ class SanitizeInput
         'password',
         'password_confirmation',
         'current_password',
+        'new_password',
+        'new_password_confirmation',
     ];
 
     /**

@@ -1,0 +1,217 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\ScheduleReminder;
+use App\Models\TeacherProfile;
+use App\Models\TeacherSchedulePeriod;
+use App\Models\TeacherScheduleSession;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+final class KbmPlanner
+{
+    public function __construct(private KbmTargets $targets, private TeacherSchedulePlanner $planner) {}
+
+    public static function clock(string $value): string
+    {
+        // SQLite may retain the full datetime from a ScheduleReminder datetime cast.
+        $time = substr($value, strrpos(' '.$value, ' '));
+        return strlen($time) === 5 ? $time.':00' : $time;
+    }
+
+    public function build(array $settings, bool $locking = false): array
+    {
+        $semester = (int) $settings['semester'];
+        $first = CarbonImmutable::create(2027, $semester === 2 ? 1 : 7, 1, 0, 0, 0, 'Asia/Jakarta');
+        $limit = $first->addMonths(6);
+        $from = $first->toDateString();
+        $until = $limit->toDateString();
+        $start = self::clock($settings['start_time']);
+        $end = $first->setTimeFromTimeString($start)->addMinutes(90)->format('H:i:s');
+        $excluded = $settings['excluded_dates'] ?? [];
+        foreach ($excluded as $date) {
+            if ($date < $from || $date >= $until) {
+                throw ValidationException::withMessages(['excluded_dates' => 'Tanggal di luar semester.']);
+            }
+        }
+        $days = [];
+        for ($day = $first; $day < $limit; $day = $day->addDay()) {
+            if (in_array($day->dayOfWeekIso, [1, 2, 5], true) && ! in_array($day->toDateString(), $excluded, true)) {
+                $days[] = $day;
+            }
+        }
+        if (! $days) {
+            throw ValidationException::withMessages(['excluded_dates' => 'Tidak ada hari belajar.']);
+        }
+
+        $gaps = [];
+        $lock = fn ($q) => $locking ? $q->lockForUpdate() : $q;
+        $periods = $lock(TeacherSchedulePeriod::where('month', '>=', $from)->where('month', '<', $until))
+            ->orderBy('month')->get()->groupBy(fn ($p) => $p->month->format('Y-m'));
+        if (DB::table('kbm_plans')->where('published_term', '2027-'.$semester)->exists()) {
+            $gaps[] = "Semester $semester sudah terbit.";
+        }
+        $teachers = $lock(TeacherProfile::eligible())->with(['user' => $lock, 'user.role'])->orderBy('id')->get()
+            ->filter(fn ($t) => $t->canServeRole('main') && (! $t->user_id || ($t->user?->isActive() && ! $t->user->isLocked())))
+            ->keyBy('id');
+        $busy = $load = $classes = $slots = [];
+        $existing = $lock(TeacherScheduleSession::where('session_date', '>=', $from)->where('session_date', '<', $until))
+            ->with(['assignments' => $lock])->orderBy('id')->get();
+        $linked = DB::table('kbm_lessons')->whereIn('session_id', $existing->modelKeys())->pluck('session_id')->flip();
+        foreach ($existing as $session) {
+            $date = $session->session_date->toDateString();
+            $month = substr($date, 0, 7);
+            $slots[$date][$session->rombel][] = $session;
+            if ($session->status !== 'scheduled') {
+                continue;
+            }
+            $overlap = self::clock($session->start_time) < $end && self::clock($session->end_time) > $start;
+            if ($overlap) {
+                $classes[$date][$session->rombel][] = $session->id;
+            }
+            foreach ($session->assignments as $assignment) {
+                if ($assignment->confirmation_status === 'declined') {
+                    continue;
+                }
+                $id = $assignment->teacher_profile_id;
+                $load[$month][$id] = ($load[$month][$id] ?? 0) + 1;
+                if ($overlap) {
+                    $busy[$date][$id][] = $assignment->id;
+                }
+            }
+        }
+        $rpp = $lock(ScheduleReminder::where('source_type', ScheduleReminder::SOURCE_MATERI_RPP)->where('is_active', true)
+            ->where('start_date', '>=', $from)->where('start_date', '<', $until))->get();
+        foreach ($rpp as $event) {
+            if (self::clock($event->getRawOriginal('start_time') ?: '00:00') < $end
+                && self::clock($event->getRawOriginal('end_time') ?: '23:59') > $start) {
+                $uid = $event->source_payload['teacher_user_id'] ?? null;
+                if ($uid && ($profile = $teachers->firstWhere('user_id', $uid))) {
+                    $busy[$event->start_date->toDateString()][$profile->id][] = 'RPP';
+                }
+            }
+        }
+        $units = $this->targets->distribute($settings, count($days), $gaps);
+        $sessions = [];
+        foreach ($days as $index => $day) {
+            $date = $day->toDateString();
+            $month = $day->format('Y-m');
+            $night = strtolower($day->englishDayOfWeek);
+            $period = $periods->get($month);
+            $pool = [];
+            foreach (['smp', 'sma'] as $group) {
+                $pool[$group] = $teachers->filter(fn ($t) => in_array($group, $t->rombels ?? [], true)
+                    && in_array($night, $t->available_nights ?? [], true));
+                if (! $period) {
+                    $pool[$group] = $pool[$group]->reject(fn ($t) => isset($busy[$date][$t->id])
+                        || ($t->monthly_limit && ($load[$month][$t->id] ?? 0) >= $t->monthly_limit))
+                        ->sortBy(fn ($t) => [$load[$month][$t->id] ?? 0, $t->night_priorities[$night] ?? 9,
+                            $t->participation_role === TeacherProfile::ROLE_AS_NEEDED, count($t->rombels), $t->id]);
+                }
+            }
+            if (! $period) {
+                uasort($pool, fn ($a, $b) => $a->count() <=> $b->count());
+            }
+            foreach ($pool as $group => $choices) {
+                $slot = "$date $group";
+                $conflicts = $classes[$date][$group] ?? [];
+                $teacher = $session = $main = null;
+                if ($period) {
+                    // Existing periods are immutable, including empty or unrelated drafts.
+                    $rows = collect($slots[$date][$group] ?? [])->where('period_id', $period->first()->id);
+                    $session = $rows->first(fn ($s) => $s->status === 'scheduled'
+                        && self::clock($s->start_time) === $start && self::clock($s->end_time) === $end);
+                    $main = $session?->mainAssignment();
+                    $teacher = $main ? $choices->get($main->teacher_profile_id) : null;
+                    $reason = match (true) {
+                        $period->count() !== 1 => 'periode ganda',
+                        $period->first()->status !== 'published' => 'periode belum terbit',
+                        $rows->isEmpty() => 'sesi belum ada',
+                        ! $session => "perlu sesi aktif {$start}–{$end}; ada ".$rows->map(fn ($s) => "{$s->start_time}–{$s->end_time} ($s->status)")->implode(', '),
+                        $linked->has($session->id) => 'sudah terhubung KBM',
+                        $conflicts !== [$session->id] => 'bentrok rombel',
+                        ! $main || $session->assignments->where('role', 'main')->count() !== 1 => 'perlu satu guru utama',
+                        $main->confirmation_status === 'declined' => 'guru utama menolak',
+                        ! $teacher => 'guru utama tidak aktif atau tidak bersedia untuk rombel/malam ini',
+                        ($busy[$date][$teacher->id] ?? []) !== [$main->id] => 'guru utama bentrok jadwal/RPP',
+                        $teacher->monthly_limit && $load[$month][$teacher->id] > $teacher->monthly_limit => 'guru utama melebihi batas bulanan',
+                        default => null,
+                    };
+                    if ($reason) {
+                        $gaps[] = "$slot: $reason";
+                        $teacher = null;
+                    }
+                } elseif ($conflicts) {
+                    $gaps[] = "$slot: bentrok dengan sesi periode lain";
+                } else {
+                    $teacher = $choices->first(fn ($t) => ! isset($busy[$date][$t->id]));
+                    if ($teacher) {
+                        $busy[$date][$teacher->id][] = 'KBM';
+                        $load[$month][$teacher->id] = ($load[$month][$teacher->id] ?? 0) + 1;
+                    } else {
+                        $gaps[] = "$slot: guru";
+                    }
+                }
+                $sessions[] = [
+                    'date' => $date, 'semester' => $semester, 'rombel' => $group,
+                    'start_time' => substr($start, 0, 5), 'end_time' => substr($end, 0, 5),
+                    'teacher' => $teacher?->publicDisplayName(), 'profile' => $teacher?->id,
+                    'existing' => $session ? [$session->id, $session->period_id, $main?->id] : null,
+                    'targets' => $units[$group][$index] ?? [],
+                ];
+            }
+        }
+        return compact('sessions', 'gaps');
+    }
+
+    // JSON object keys can be reordered by MySQL. Preserve list order and strict scalar types.
+    private function canonical(array $value): array
+    {
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+        return array_map(fn ($item) => is_array($item) ? $this->canonical($item) : $item, $value);
+    }
+
+    public static function lessonId(int $session): string
+    {
+        $name = hash_hmac('sha256', 'kbm-session:'.$session, app('encrypter')->getKey());
+        return (string) \Ramsey\Uuid\Uuid::uuid5(\Ramsey\Uuid\Uuid::NAMESPACE_URL, $name);
+    }
+
+    public function publish(object $plan, int $actor): void
+    {
+        $settings = json_decode($plan->settings, true, flags: JSON_THROW_ON_ERROR);
+        $snapshot = $this->build($settings, true);
+        abort_if($snapshot['gaps'] || $this->canonical(json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR)) !== $this->canonical($snapshot), 409, 'Jadwal berubah atau belum lengkap.');
+        $teachers = TeacherProfile::whereIn('id', array_column($snapshot['sessions'], 'profile'))->get()->keyBy('id');
+        $periods = [];
+        foreach ($snapshot['sessions'] as $row) {
+            $sessionId = $row['existing'][0] ?? null;
+            if (! $sessionId) {
+                $month = substr($row['date'], 0, 7).'-01';
+                $period = $periods[$month] ??= TeacherSchedulePeriod::withoutEvents(fn () => TeacherSchedulePeriod::create([
+                    'month' => $month, 'created_by' => $actor, 'status' => 'draft',
+                ]));
+                $session = TeacherScheduleSession::create([
+                    'period_id' => $period->id, 'session_date' => $row['date'], 'rombel' => $row['rombel'],
+                    'start_time' => self::clock($row['start_time']), 'end_time' => self::clock($row['end_time']), 'status' => 'scheduled',
+                ]);
+                $this->planner->createAssignment($session, $teachers[$row['profile']], 'main', 'kbm', true, $actor);
+                $sessionId = $session->id;
+            }
+            DB::table('kbm_lessons')->insert([
+                'id' => self::lessonId($sessionId), 'plan_id' => $plan->id, 'session_id' => $sessionId,
+                'targets' => json_encode($row['targets'], JSON_THROW_ON_ERROR),
+            ]);
+        }
+        foreach ($periods as $period) {
+            $period->updateQuietly(['status' => 'published', 'published_by' => $actor, 'published_at' => now()]);
+        }
+        DB::table('kbm_plans')->where('id', $plan->id)->update([
+            'published_term' => '2027-'.$settings['semester'], 'published_by' => $actor, 'published_at' => now(), 'updated_at' => now(),
+        ]);
+    }
+}

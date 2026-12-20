@@ -1,0 +1,37 @@
+<?php
+
+namespace App\Http\Middleware;
+
+use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\KbmController;
+use App\Models\User;
+use Closure;
+use Illuminate\Http\Request;
+
+final class RestrictGuruApi
+{
+    public function handle(Request $request, Closure $next)
+    {
+        $actor = $request->user('sanctum');
+        if ($actor instanceof User) {
+            $token = $actor->currentAccessToken();
+            $restricted = in_array('kbm:guru', $token->abilities ?? [], true);
+            if ($restricted || $actor->isGuru()) {
+                $action = $request->route()->getActionName();
+                abort_unless($actor->isGuru() && ($restricted || $actor->tokenCan('*')), 403);
+                if ($action !== AuthController::class.'@logout') {
+                    $allowed = [AuthController::class.'@me', AuthController::class.'@changePassword'];
+                    if (! $actor->must_change_password) {
+                        $allowed[] = AuthController::class.'@refresh';
+                        $allowed[] = KbmController::class.'@sessions';
+                        $allowed[] = KbmController::class.'@journal';
+                    }
+                    abort_unless(in_array($action, $allowed, true), 403);
+                    abort_unless($actor->isActive() && ! $actor->isLocked() && $actor->teacherProfile?->is_active, 403);
+                }
+            }
+        }
+
+        return $next($request);
+    }
+}

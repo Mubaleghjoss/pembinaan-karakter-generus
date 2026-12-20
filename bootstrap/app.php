@@ -54,6 +54,7 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Apply sanitize middleware to all API routes
         $middleware->api(append: [
+            \App\Http\Middleware\RestrictGuruApi::class,
             \App\Http\Middleware\SanitizeInput::class,
         ]);
 

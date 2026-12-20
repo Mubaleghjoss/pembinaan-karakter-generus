@@ -298,7 +298,8 @@ final class MobileDomainEvents
 
     private function assignments(int $period)
     {
-        return TeacherScheduleAssignment::whereHas('teacher', fn ($q) => $q->where('is_active', true))
+        return TeacherScheduleAssignment::where('source', '!=', 'kbm')
+            ->whereHas('teacher', fn ($q) => $q->where('is_active', true))
             ->whereIn('role', ['main', 'backup'])->whereHas('session', fn ($q) => $q->where('period_id', $period)
                 ->where('status', 'scheduled')->whereDate('session_date', '>=', today())
                 ->whereHas('period', fn ($p) => $p->where('status', 'published')));

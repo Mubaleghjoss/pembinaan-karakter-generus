@@ -26,6 +26,15 @@ class User extends Authenticatable
 
     public const ROLE_GURU = 'guru';
 
+    protected static function booted(): void
+    {
+        static::updated(function (self $user) {
+            if ($user->wasChanged('role_id') || ($user->wasChanged(['password', 'must_change_password', 'status']) && $user->isGuru())) {
+                $user->tokens()->delete();
+            }
+        });
+    }
+
     public const ROLE_PKG_MANAGER = 'pkg_manager';
 
     /**

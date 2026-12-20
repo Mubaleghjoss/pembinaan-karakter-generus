@@ -53,6 +53,9 @@ class AuthController extends Controller
     {
         $matches = User::where('username', $request->username)
             ->orWhere('email', $request->username)
+            ->when(preg_match('/^[0-9]{10,15}$/D', $request->username), fn ($query) => $query->orWhere(
+                fn ($phone) => $phone->where('phone', $request->username)->whereHas('role', fn ($role) => $role->where('name', User::ROLE_GURU))
+            ))
             ->orderBy('id')->limit(2)->lockForUpdate()->get();
         $user = $matches->count() === 1 ? $matches->first() : null;
 
@@ -77,7 +80,7 @@ class AuthController extends Controller
         }
 
         // Check if account is active
-        if (! $user->isActive()) {
+        if (! $user->isActive() || ($user->isGuru() && ! $user->teacherProfile?->is_active)) {
             return response()->json([
                 'error' => 'Account is inactive',
             ], 403);
@@ -90,7 +93,7 @@ class AuthController extends Controller
         $user->recordLogin($request->ip());
 
         // Create token
-        $token = $user->createToken('auth-token', ['*'], Carbon::now()->addDays(7))->plainTextToken;
+        $token = $user->createToken('auth-token', $user->isGuru() ? ['kbm:guru'] : ['*'], Carbon::now()->addDays(7))->plainTextToken;
 
         return response()->json([
             'user' => [
@@ -98,7 +101,8 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email' => $user->email,
                 'role' => $user->role->name ?? null,
-                'permissions' => $this->mobilePermissions($user),
+                'permissions' => $user->isGuru() ? [] : $this->mobilePermissions($user),
+                'must_change_password' => (bool) $user->must_change_password,
             ],
             'token' => $token,
             'expires_at' => Carbon::now()->addDays(7)->toISOString(),
@@ -132,7 +136,8 @@ class AuthController extends Controller
                 'email' => $user->email,
                 'phone' => $user->phone,
                 'role' => $user->role->name ?? null,
-                'permissions' => $this->mobilePermissions($user),
+                'permissions' => $user->isGuru() ? [] : $this->mobilePermissions($user),
+                'must_change_password' => (bool) $user->must_change_password,
                 'last_login_at' => $user->last_login_at,
             ],
         ]);
@@ -168,12 +173,13 @@ class AuthController extends Controller
         $actor = $request->user();
         abort_unless($actor instanceof User, 403);
         $user = User::query()->lockForUpdate()->findOrFail($actor->getKey());
-        abort_unless($user->isActive(), 403);
+        abort_unless($user->isActive() && $user->role_id === $actor->role_id, 403);
+        abort_if($user->isGuru() && ($user->must_change_password || ! $user->teacherProfile?->is_active || $user->isLocked()), 403);
         $tokenId = $actor->currentAccessToken()->id ?? null;
         abort_unless($tokenId !== null && $user->tokens()->whereKey($tokenId)->delete() === 1, 401);
 
         // Create new token
-        $token = $user->createToken('auth-token', ['*'], Carbon::now()->addDays(7))->plainTextToken;
+        $token = $user->createToken('auth-token', $user->isGuru() ? ['kbm:guru'] : ['*'], Carbon::now()->addDays(7))->plainTextToken;
 
         return response()->json([
             'token' => $token,
@@ -188,7 +194,9 @@ class AuthController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'current_password' => 'required|string',
-            'new_password' => 'required|string|min:8|confirmed',
+            'new_password' => $request->user() instanceof User && $request->user()->isGuru()
+                ? ['required', 'string', 'min:8', 'confirmed', 'different:current_password', \Illuminate\Validation\Rules\Password::defaults()]
+                : 'required|string|min:8|confirmed',
         ]);
 
         if ($validator->fails()) {
@@ -207,10 +215,17 @@ class AuthController extends Controller
         $actor = $request->user();
         abort_unless($actor instanceof User, 403);
         $user = User::query()->lockForUpdate()->findOrFail($actor->getKey());
+        abort_unless($user->role_id === $actor->role_id && $user->tokens()->whereKey($actor->currentAccessToken()->id ?? null)->exists(), 401);
         if (! Hash::check($request->current_password, $user->password)) {
             return response()->json([
                 'error' => 'Current password is incorrect',
             ], 400);
+        }
+
+        if ($user->isGuru()) {
+            $user->update(['password' => Hash::make($request->new_password), 'must_change_password' => false, 'password_changed_at' => now()]);
+            $user->tokens()->delete();
+            return response()->json(['message' => 'Password changed successfully']);
         }
 
         $user->update([

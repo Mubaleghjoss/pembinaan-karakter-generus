@@ -81,6 +81,9 @@ class TeacherSchedulePwaNotificationService
         string $heading,
         string $stage
     ): int {
+        if ($assignment->source === 'kbm') {
+            return 0;
+        }
         $assignment->loadMissing(['session.materials', 'teacher.user.pushSubscriptions']);
         $user = $assignment->teacher?->user;
         if (! $user || $user->pushSubscriptions->isEmpty() || ! $this->claimDelivery($user, $deliveryKey)) {
