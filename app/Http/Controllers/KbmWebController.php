@@ -84,7 +84,7 @@ final class KbmWebController extends KbmController
         }
         $data = $result->getData(true)['data'];
         return $this->page($request, 'recap', ['report'=>$data, 'filters'=>$request->only('date','period','student','grade'),
-            'tables'=>\App\Services\KbmReportExport::tables($data)]);
+            'tables'=>\App\Services\KbmReportExport::tables($data)])->header('Cache-Control', 'private, no-store');
     }
 
     public function index(Request $request)

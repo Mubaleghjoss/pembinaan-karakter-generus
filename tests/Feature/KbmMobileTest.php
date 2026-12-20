@@ -393,6 +393,50 @@ class KbmMobileTest extends TestCase
         $this->assertDatabaseCount('presensi', 1);
     }
 
+    public function test_verified_context_requires_explicit_authorized_selection_and_deduplicates_sources(): void
+    {
+        [$input, , , $guru] = $this->publishedFixture();
+        $base = '/api/v1/kbm';
+        $draft = $this->postJson("$base/drafts", $input)->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish", ['confirm'=>true])->assertOk();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,2,12));
+        $child = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
+        $url = "$base/reports?date=2027-01-04&period=semester";
+        $key = $this->getJson($url)->assertOk()->assertJsonMissingPath('data.verified_context')->json('data.students.0.student');
+        $url .= "&student=$key";
+        $other = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
+        foreach ([[$child,'2027-01-01','verified'],[$child,'2027-01-01','verified'],[$child,'2027-01-02','rejected'],
+            [$child,'2026-12-31','verified'],[$other,'2027-01-03','verified'],[$child,'2027-05-01','verified']] as [$who,$date,$status]) {
+            \App\Models\QuranReadingEntry::create(['siswa_id'=>$who->id,'reading_date'=>$date,'page_start'=>1,'page_end'=>1,
+                'surah_start'=>1,'surah_end'=>1,'ayah_start'=>1,'ayah_end'=>7,'status'=>$status,'verified_at'=>now(),
+                'submitted_by_type'=>'siswa','submitted_by_id'=>$who->id,'notes'=>'PrivateEvidence']);
+        }
+        $link = \App\Models\KarakterLuhur::create(['nomor'=>1,'nama'=>'PrivateEvidence','is_active'=>true]);
+        $task = \App\Models\Karakter::create(['nama'=>'PrivateEvidence','kategori'=>'harian','karakter_luhur_id'=>$link->id]);
+        $submit = fn ($day, $checked) => \App\Models\SiswaKarakterChecklist::create(['siswa_id'=>$child->id,
+            'karakter_id'=>$task->id,'checked_at'=>$day,'verified_at'=>$checked,'notes'=>'PrivateEvidence']);
+        $submit('2027-01-01', null);
+        $winner = $submit('2027-01-01 10:00', now());
+        $retry = $submit('2027-01-01 11:00', now());
+        $submit('2027-01-02', now())->delete();
+        $task->update(['karakter_luhur_id'=>null]);
+        $submit('2027-01-03', now());
+        foreach ([[$winner,8],[$winner,-3],[$retry,42]] as [$row,$points]) {
+            \App\Models\PointTransaction::create(['siswa_id'=>$child->id,'type'=>$points>0?'earned':'spent',
+                'source'=>'character','reference_type'=>get_class($row),'reference_id'=>$row->id,'points'=>$points,'description'=>'PrivateEvidence']);
+        }
+        $expected = ['quran_days'=>1,'task_days'=>2,'linked_characters'=>1,'net_task_points'=>5];
+        $this->getJson($url)->assertOk()->assertJsonPath('data.verified_context',$expected)
+            ->assertJsonPath('data.metrics.mastery_mean',null)->assertDontSee('PrivateEvidence');
+        $this->getJson(str_replace('semester','month',$url))->assertJsonMissingPath('data.verified_context');
+        $this->token($guru->createToken('guru',['kbm:guru'])->plainTextToken)->getJson($url)->assertOk()->assertJsonMissingPath('data.verified_context');
+        foreach (['ortu','siswa'] as $role) {
+            $this->token($child->createToken('self',[$role])->plainTextToken)->getJson($url)->assertOk()
+                ->assertJsonPath('data.verified_context',$expected)->assertDontSee('PrivateEvidence');
+            $this->token($other->createToken('other',[$role])->plainTextToken)->getJson($url)->assertNotFound();
+        }
+    }
+
     public function test_period_reports_export_and_follow_up_are_scoped(): void
     {
         [$input, $rows, $admin, $guru] = $this->publishedFixture();

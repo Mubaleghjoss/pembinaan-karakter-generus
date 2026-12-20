@@ -217,6 +217,13 @@ class KbmController extends Controller
             $id = app(KbmRoom::class)->roster($request,$scope,$grades,$this->actor($request)->id)->get($data['students'][0]['student'])?->id;
             abort_unless($id,404);
             $data['rapor'] = app(KbmEvidence::class)->card($data,$id,$role === 'admin');
+            // KBM teaching assignments alone confer no tracer or ledger access.
+            $actor = $this->actor($request);
+            if (isset($input['student']) && !isset($input['format']) && ($role === 'admin'
+                || ($actor instanceof Siswa && $actor->canLogin() && $actor->id === $id))) {
+                $data['verified_context'] = app(\App\Services\KbmVerifiedContext::class)
+                    ->summary($id, $data['from'], $data['as_of']);
+            }
         }
         if (isset($input['format'])) {
             return app(\App\Services\KbmReportExport::class)->download($data, $input['format']);

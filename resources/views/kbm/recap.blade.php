@@ -37,6 +37,20 @@
     <p>Untuk rapor pilih periode semester dan satu siswa.</p>
 </section>
 @endif
+@if(isset($report['verified_context']))
+<section class="pkg-card space-y-3 p-4">
+    <h2 class="font-semibold">Konteks terverifikasi · {{ $report['students'][0]['name'] }}</h2>
+    <p>Aktivitas semester hingga {{ $report['as_of'] }}. Bukan nilai, bukti penguasaan, atau bagian rapor.</p>
+    @if(empty($report['verified_context']['quran_days']) && empty($report['verified_context']['task_days']))
+        <p class="pkg-empty-state">Belum ada bukti terverifikasi bertanggal yang tersedia.</p>
+    @else
+        <p>Tracer Quran · hari membaca: {{ $report['verified_context']['quran_days'] ?? '-' }}</p>
+        <p>Tugas PKG · satu kali per tugas per hari: {{ $report['verified_context']['task_days'] ?? '-' }}</p>
+        <p>29 Karakter Luhur · karakter aktif berbeda yang tertaut saat tugas diajukan: {{ $report['verified_context']['linked_characters'] ?? '-' }}</p>
+        <p>Poin bersih yang dibukukan dalam periode untuk tugas tersebut: {{ $report['verified_context']['net_task_points'] ?? '-' }} (bukan saldo).</p>
+    @endif
+</section>
+@endif
 @if(array_key_exists('rapor',$report))
 <section class="pkg-card space-y-3 p-4"><h2 class="font-semibold">Rapor semester</h2>
     @if($card = $report['rapor'])
