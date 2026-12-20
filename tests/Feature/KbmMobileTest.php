@@ -430,6 +430,99 @@ class KbmMobileTest extends TestCase
             ->assertJsonPath('data.metrics.assessed',1)->assertJsonPath('data.metrics.possible',1)->assertDontSee('BBB');
     }
 
+    public function test_swap_is_atomic_and_only_before_teaching(): void
+    {
+        [$input,$rows] = $this->publishedFixture();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,1,4)->setTime(19,0));
+        $base = '/api/v1/kbm';
+        $draft = $this->postJson("$base/drafts",$input)->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish",['confirm'=>true])->assertOk();
+        foreach (['smp','sma'] as $group) {
+            $ids[$group] = \App\Services\KbmPlanner::lessonId($rows[$group]->id);
+            $paths[$group] = "$base/sessions/{$ids[$group]}/duty";
+            $keys[$group] = $this->getJson($paths[$group])->assertOk()->json('data.main');
+        }
+        $swap = ['action'=>'swap','main'=>$keys['smp'],'teacher'=>$keys['sma'],'swap_with'=>$ids['sma'],'reason'=>'Darurat'];
+        $this->putJson($paths['smp'],$swap)->assertConflict();
+        $this->assertDatabaseCount('kbm_replacements',0);
+        foreach (['smp','sma'] as $group) {
+            $rows[$group]->mainAssignment()->teacher->update(['rombels'=>['smp','sma']]);
+        }
+        $this->putJson($paths['smp'],$swap)->assertOk();
+        $this->getJson($paths['sma'])->assertJsonPath('data.main',$keys['smp']);
+        $this->travel(31)->minutes();
+        $this->putJson($paths['smp'],['main'=>$keys['sma'],'teacher'=>$keys['smp']]+$swap)->assertConflict();
+        $this->assertDatabaseCount('kbm_replacements',2);
+    }
+
+    public function test_emergency_and_real_duty_are_scoped(): void
+    {
+        [$input,$rows,$admin] = $this->publishedFixture();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,1,4)->setTime(19,0));
+        $base = '/api/v1/kbm';
+        $draft = $this->postJson("$base/drafts",$input)->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish",['confirm'=>true])->assertOk();
+        $path = "$base/sessions/".\App\Services\KbmPlanner::lessonId($rows['smp']->id).'/duty';
+        $new = $this->teacher('smp');
+        $old = $rows['smp']->assignments()->where('role','main')->first()->teacher->user;
+        $main = $this->getJson($path)->assertOk()->json('data.main');
+        $change = ['action'=>'cover','main'=>$main,'teacher'=>\App\Services\KbmGroups::teacherKey($new->teacherProfile->id),'reason'=>'Sakit'];
+        $this->putJson($path,$change)->assertOk();
+        $this->putJson($path,$change)->assertConflict();
+        $this->token($old->createToken('g',['kbm:guru'])->plainTextToken)->getJson($path)->assertNotFound();
+        $guru = $new->createToken('g',['kbm:guru'])->plainTextToken;
+        $this->token($guru)->putJson($path,['action'=>'in'])->assertConflict();
+        $this->travel(31)->minutes();
+        $this->putJson($path,['action'=>'in'])->assertOk();
+        $this->putJson($path,['action'=>'in'])->assertConflict();
+        $this->travel(20)->minutes();
+        $this->putJson($path,['action'=>'out'])->assertOk()->assertJsonPath('data.records.0.seconds',1200);
+        $this->getJson("$base/reports?period=day&date=2027-01-04")->assertJsonPath('data.duties.0.actual_seconds',1200);
+        Notification::assertNothingSent();
+    }
+
+    public function test_rubric_tasks_and_private_verified_snapshot(): void
+    {
+        [$input,$rows,$admin,$guru] = $this->publishedFixture();
+        MateriTarget::where('target_grade','smp_7')->update(['category'=>'hafalan']);
+        $child = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
+        Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true,'nama'=>'NotVisible']);
+        $base = '/api/v1/kbm';
+        $this->postJson("$base/drafts",$input+['capacity'=>1])->assertJsonPath('data.publishable',false);
+        $draft = $this->postJson("$base/drafts",$input+['capacity'=>2])->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish",['confirm'=>true])->assertOk();
+        $report = "$base/reports?period=semester&date=2027-01-31";
+        $parent = $child->createToken('p',['ortu'])->plainTextToken;
+        $student = $this->token($parent)->getJson($report)->assertOk()->json('data.students.0.student');
+        $path = "$base/sessions/".\App\Services\KbmPlanner::lessonId($rows['smp']->id).'/room';
+        $person = collect($this->token($guru->createToken('g',['kbm:guru'])->plainTextToken)->getJson($path)->assertOk()->json('data.students'))->firstWhere('student',$student);
+        $pair = ['student'=>$student,'target'=>$person['ratings'][0]['target']];
+        $score = $pair+['action'=>'assessment','verified'=>true,'rubric'=>['accuracy'=>5,'fluency'=>4,'independence'=>3]];
+        $this->putJson($path,$score+['rating'=>2])->assertUnprocessable();
+        $this->putJson($path,$score+['rating'=>4])->assertOk();
+        $rating = collect($this->getJson($path)->json('data.students'))->firstWhere('student',$student)['ratings'][0];
+        $this->assertCount(3,$rating['tasks']);
+        $pair['assessment'] = $rating['assessment'];
+        $this->putJson($path,$pair+['action'=>'remedial'])->assertOk();
+        $this->putJson($path,$pair+['action'=>'complete','task'=>$rating['tasks'][0]['id']])->assertOk();
+        $request = ['student'=>$student,'date'=>'2027-01-04'];
+        $id = $this->token($admin)->postJson("$base/rapor",$request+['action'=>'draft'])->assertOk()->json('data.id');
+        $this->token($parent)->getJson($report)->assertJsonPath('data.rapor',null)->assertDontSee('NotVisible');
+        $verify = $request+['action'=>'verify','id'=>$id];
+        $this->postJson("$base/rapor",$verify)->assertForbidden();
+        $this->token($guru->createToken('revision',['kbm:guru'])->plainTextToken)->putJson($path,
+            $pair+['action'=>'complete','task'=>$rating['tasks'][1]['id']])->assertOk();
+        $this->token($admin)->postJson("$base/rapor",$verify)->assertConflict();
+        $replacement = $this->postJson("$base/rapor",$request+['action'=>'draft'])->assertOk()
+            ->assertJsonPath('data.status','draft')->json('data.id');
+        $this->assertNotSame($id,$replacement);
+        $this->postJson("$base/rapor",$verify)->assertConflict();
+        $verify['id'] = $replacement;
+        $this->postJson("$base/rapor",$verify)->assertOk();
+        $this->postJson("$base/rapor",$verify)->assertConflict();
+        $this->token($parent)->getJson($report)->assertJsonPath('data.rapor.status','verified')->assertJsonCount(4,'data.rapor.summary.details.0.tasks');
+    }
+
     public function test_gaps_and_bad_dates_block_publication(): void
     {
         $this->token($this->staff('admin')->createToken('admin')->plainTextToken);

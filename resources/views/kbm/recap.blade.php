@@ -24,6 +24,44 @@
     </div>
 </section>
 @if(!$report['grades'])<div class="pkg-empty-state">Belum ada sesi dalam cakupan Anda.</div>@endif
+@if($report['duties'])
+<section class="pkg-card p-4"><h2 class="font-semibold">Tugas aktual (masuk dan keluar tercatat)</h2>
+    @foreach($report['duties'] as $d)<p>{{ $d['name'] }}: {{ $d['actual_seconds'] }} detik</p>@endforeach
+</section>
+@endif
+@if($report['details'])
+<section class="pkg-card p-4"><h2 class="font-semibold">Tindak lanjut tersimpan</h2>
+    @foreach($report['details'] as $item)
+        @foreach($item['tasks'] as $task)<p>{{ $item['title'] }} · {{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
+    @endforeach
+    <p>Untuk rapor pilih periode semester dan satu siswa.</p>
+</section>
+@endif
+@if(array_key_exists('rapor',$report))
+<section class="pkg-card space-y-3 p-4"><h2 class="font-semibold">Rapor semester</h2>
+    @if($card = $report['rapor'])
+        <p>{{ $card['status']==='draft' ? 'Draf' : 'Terverifikasi' }} · {{ $card['summary']['student']['name'] }} · {{ $card['summary']['student']['assessed'] }}/{{ $card['summary']['student']['possible'] }} dinilai</p>
+        @foreach($card['summary']['details'] as $item)
+            <p>{{ $item['title'] }}: {{ $item['rating'] ?? 'Belum dinilai' }}
+                @if($item['rubric']) · Ketepatan {{ $item['rubric']['accuracy'] }}, kelancaran {{ $item['rubric']['fluency'] }}, kemandirian {{ $item['rubric']['independence'] }} @endif
+            </p>
+            @foreach($item['tasks'] as $task)<p>{{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
+        @endforeach
+    @else <p class="pkg-empty-state">Belum ada rapor yang tersedia.</p> @endif
+    @if($role==='admin' && (!$card || $card['status']==='draft'))
+        <form method="post" action="{{ route('staff.kbm.rapor') }}">
+            @csrf
+            <input type="hidden" name="student" value="{{ $report['students'][0]['student'] }}">
+            <input type="hidden" name="date" value="{{ $report['from'] }}">
+            <button class="btn-secondary" name="action" value="draft">Susun ulang draf</button>
+            @if($card)
+                <input type="hidden" name="id" value="{{ $card['id'] }}">
+                <button class="btn-primary" name="action" value="verify">Verifikasi dan kunci permanen</button>
+            @endif
+        </form>
+    @endif
+</section>
+@endif
 @foreach($tables as $title=>$table)
 <section class="pkg-card p-4">
     <h2 class="font-semibold mb-3">{{ $title }}</h2>

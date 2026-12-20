@@ -78,6 +78,45 @@
                         <label class="block"><input class="pkg-check" type="checkbox" name="verified" value="1" required> Saya telah memeriksa penilaian {{ $person['name'] }}</label>
                         <button class="btn-primary">Simpan nilai individu</button>
                     </form>
+                    <details><summary>Nilai dengan rubrik (rata-rata dibulatkan)</summary>
+                        <form method="post" class="space-y-2" action="{{ route($base.'room',$id) }}">
+                            @csrf @method('PUT')
+                            <input type="hidden" name="student" value="{{ $person['student'] }}">
+                            <input type="hidden" name="target" value="{{ $score['target'] }}">
+                            @foreach(['accuracy'=>'Ketepatan','fluency'=>'Kelancaran','independence'=>'Kemandirian'] as $key=>$label)
+                                <label>{{ $label }} (1–5)<input class="pkg-field" type="number" min="1" max="5" required name="rubric[{{ $key }}]"></label>
+                            @endforeach
+                            <label><input class="pkg-check" type="checkbox" required name="verified" value="1"> Saya sudah memeriksa nilai</label>
+                            <button class="btn-primary" name="action" value="assessment">Simpan rubrik</button>
+                        </form>
+                    </details>
+                @endif
+                @if($score['rubric'])<p>Ketepatan / kelancaran / kemandirian: {{ $score['rubric']['accuracy'] }} / {{ $score['rubric']['fluency'] }} / {{ $score['rubric']['independence'] }}</p>@endif
+                @if($score['assessment'])
+                    @foreach($score['tasks'] as $task)
+                        <p>{{ str_replace('_',' ',$task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>
+                    @endforeach
+                    @if($write)
+                        <form method="post" action="{{ route($base.'room',$id) }}">
+                            @csrf @method('PUT')
+                            <input type="hidden" name="student" value="{{ $person['student'] }}">
+                            <input type="hidden" name="target" value="{{ $score['target'] }}">
+                            <input type="hidden" name="assessment" value="{{ $score['assessment'] }}">
+                            <button class="btn-secondary" name="action" value="remedial">Tambah remedial (7 hari)</button>
+                        </form>
+                        @foreach($score['tasks'] as $task)
+                            @if(!$task['done'])
+                                <form method="post" action="{{ route($base.'room',$id) }}">
+                                    @csrf @method('PUT')
+                                    <input type="hidden" name="student" value="{{ $person['student'] }}">
+                                    <input type="hidden" name="target" value="{{ $score['target'] }}">
+                                    <input type="hidden" name="assessment" value="{{ $score['assessment'] }}">
+                                    <input type="hidden" name="task" value="{{ $task['id'] }}">
+                                    <button class="btn-secondary" name="action" value="complete">Tandai selesai: {{ str_replace('_',' ',$task['kind']) }}</button>
+                                </form>
+                            @endif
+                        @endforeach
+                    @endif
                 @endif
             </div>
         @empty

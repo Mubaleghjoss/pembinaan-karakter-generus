@@ -1361,10 +1361,14 @@ foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'gur
             Route::get($portal === 'siswa' ? 'jadwal' : '/', 'index')->name('index');
             Route::get('sesi/{id}', 'show')->whereUuid('id')->name('show');
             Route::put('sesi/{id}/jurnal', 'saveJournal')->whereUuid('id')->name('journal');
+            if ($portal !== 'siswa') {
+                Route::put('sesi/{id}/tugas','saveDuty')->whereUuid('id')->name('duty');
+            }
             if ($portal === 'guru') {
                 Route::put('sesi/{id}/ruang', 'saveRoom')->whereUuid('id')->name('room');
             }
             if ($portal === 'staff') {
+                Route::post('rapor','saveCard')->middleware('throttle:30,1')->name('rapor');
                 Route::get('rencana', 'wizard')->name('wizard');
                 Route::post('rencana', 'draft')->middleware('throttle:10,1')->name('draft');
                 Route::get('rencana/{id}', 'review')->whereUuid('id')->name('review');

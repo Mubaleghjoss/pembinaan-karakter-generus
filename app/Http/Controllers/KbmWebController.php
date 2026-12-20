@@ -116,7 +116,20 @@ final class KbmWebController extends KbmController
             'teacher' => ['observation' => 'Pengamatan'], 'admin' => ['evaluation' => 'Evaluasi'],
             'siswa' => ['reflection' => 'Refleksi'],
         };
-        return $this->page($request, 'lesson', compact('lesson', 'report', 'targets', 'fields', 'id'));
+        $duty = $report && in_array($role,['admin','guru'],true) ? $this->duty($request,$id)->getData(true)['data'] : null;
+        return $this->page($request, 'lesson', compact('lesson', 'report', 'targets', 'fields', 'id','duty'));
+    }
+
+    public function saveDuty(Request $request, string $id)
+    {
+        $this->duty($this->form($request),$id);
+        return to_route(str_replace('.duty','.show',$request->route()->getName()),$id)->with('success','Tugas diperbarui.');
+    }
+
+    public function saveCard(Request $request)
+    {
+        $this->rapor($this->form($request));
+        return to_route('staff.kbm.report',$request->only('student','date')+['period'=>'semester'])->with('success','Rapor tersimpan.');
     }
 
     private function form(Request $request): Request
@@ -139,6 +152,10 @@ final class KbmWebController extends KbmController
     {
         $form = $this->form($request);
         if ($form->input('action') === 'assessment') {
+            if ($form->has('rubric')) {
+                $rubric = $form->validate(['rubric'=>'array:accuracy,fluency,independence|size:3','rubric.*'=>'required|integer|between:1,5'])['rubric'];
+                $form->merge(['rating'=>(string)round(array_sum($rubric)/3)]);
+            }
             $input = $form->validate(['verified' => 'required|accepted', 'rating' => 'required|string|in:1,2,3,4,5,clear']);
             $form->merge(['verified' => true, 'rating' => $input['rating'] === 'clear' ? null : (int) $input['rating']]);
         }

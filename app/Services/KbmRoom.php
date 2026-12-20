@@ -42,7 +42,7 @@ final class KbmRoom
     {
         abort_unless($this->started($row), 409, 'Sesi belum dimulai.');
         $grades = $this->grades($row, KbmTargets::GRADES);
-        $action = $request->validate(['action' => 'required|string|in:delivery,assessment,presence'])['action'];
+        $action = $request->validate(['action' => 'required|string|in:delivery,assessment,presence,remedial,complete'])['action'];
         $rules = ['action' => 'required'] + match ($action) {
             'delivery' => [
                 'grade' => 'required|string|in:'.implode(',', $grades),
@@ -50,7 +50,10 @@ final class KbmRoom
                 'notes' => 'nullable|string|max:2000', 'handover' => 'nullable|string|max:2000',
             ],
             'assessment' => ['student' => 'required|string|size:64', 'target' => 'required|string|size:64',
-                'verified' => 'required|accepted', 'rating' => 'present|nullable|integer|between:1,5'],
+                'verified' => 'required|accepted', 'rating' => 'present|nullable|integer|between:1,5',
+                'rubric'=>'sometimes|array:accuracy,fluency,independence|size:3','rubric.*'=>'required|integer|between:1,5'],
+            'remedial','complete' => ['student'=>'required|string|size:64','target'=>'required|string|size:64',
+                'assessment'=>'required|string|size:64'] + ($action === 'complete' ? ['task'=>'required|uuid'] : []),
             'presence' => ['student' => 'required|string|size:64', 'status' => 'required|string|in:hadir,terlambat,izin,sakit,alpha'],
         };
         if (array_diff(array_keys($request->all()), array_keys($rules))) {
@@ -85,10 +88,10 @@ final class KbmRoom
                 $target = collect(json_decode($row->targets, true))->first(fn ($t) => $t['grade'] === $student->school_grade
                     && ($t['key'] ?? null) === $input['target']);
                 abort_unless($target, 404);
-                if ($input['verified'] !== true || ($input['rating'] !== null && ! is_int($input['rating']))) {
+                if ($action === 'assessment' && ($input['verified'] !== true || ($input['rating'] !== null && ! is_int($input['rating'])))) {
                     throw ValidationException::withMessages(['rating' => 'Verifikasi nilai 1–5.']);
                 }
-                DB::table('kbm_assessments')->insert($base + ['siswa_id' => $student->id, 'target' => $input['target'], 'rating' => $input['rating']]);
+                app(KbmEvidence::class)->save($input, $base + ['siswa_id'=>$student->id], $target, $row->session_date->toDateString());
             }
         }
         return $input;
@@ -153,18 +156,24 @@ final class KbmRoom
         $history = DB::table('kbm_assessments as a')->join('kbm_lessons as l', 'a.lesson_id', '=', 'l.id')
             ->whereIn('l.session_id', $sessions->select('id'))->whereIn('a.siswa_id', $roster->pluck('id'))
             ->whereIn('a.target', $targets->pluck('key')->unique())->orderBy('a.id')
-            ->get(['a.siswa_id', 'a.target', 'a.lesson_id', 'a.rating', 'a.created_at'])->groupBy(['siswa_id', 'target']);
+            ->get(['a.id','a.rubric','a.siswa_id', 'a.target', 'a.lesson_id', 'a.rating', 'a.created_at']);
+        $tasks = app(KbmEvidence::class)->tasks($history->pluck('id')->all());
+        $history = $history->groupBy(['siswa_id','target']);
         foreach ($roster as $student => $s) {
             $ratings = [];
             foreach ($targets->where('grade', $s->school_grade)->uniqueStrict('key') as $t) {
                 $attempts = $history->get($s->id)?->get($t['key']) ?? collect();
-                $rating = $attempts->last(fn ($a) => $a->lesson_id === $row->uuid)?->rating;
+                $current = $attempts->last(fn ($a) => $a->lesson_id === $row->uuid);
+                $rating = $current?->rating;
                 $possible++;
                 if ($rating !== null) {
                     $assessed++;
                     $points += $rating;
                 }
-                $ratings[] = ['target' => $t['key'], 'rating' => $rating, 'history' => $attempts->map(fn ($a) => [
+                $ratings[] = ['target' => $t['key'], 'rating' => $rating,
+                    'assessment'=>$rating ? KbmEvidence::key($current->id) : null,
+                    'rubric'=>json_decode($current?->rubric ?? 'null',true), 'tasks'=>$tasks->get($current?->id, []),
+                    'history' => $attempts->map(fn ($a) => [
                     'lesson' => $a->lesson_id, 'rating' => $a->rating, 'at' => \Carbon\CarbonImmutable::parse($a->created_at)->toIso8601String(),
                 ])->values()->all()];
             }

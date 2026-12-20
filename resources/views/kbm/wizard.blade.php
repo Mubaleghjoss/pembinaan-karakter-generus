@@ -2,6 +2,7 @@
     @csrf
     <h2 class="font-bold">1. Susun draf SMP dan SMA</h2>
     <p>Senin, Selasa, Jumat · Periksa jadwal guru dan hari libur sebelum menerbitkan.</p>
+    <label class="block">Kapasitas tiap ruang (opsional, siswa aktif)<input class="pkg-field" type="number" min="1" max="1000" name="capacity"></label>
     <label class="block">Semester<select class="pkg-field" name="semester">
         <option value="2">2 · Januari–Juni</option><option value="1">1 · Juli–Desember</option>
     </select></label>

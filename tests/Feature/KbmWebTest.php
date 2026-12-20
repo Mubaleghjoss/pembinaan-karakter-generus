@@ -117,6 +117,9 @@ class KbmWebTest extends TestCase
         $this->put('/guru'.$path.'/jurnal', ['realization_status'=>'terlaksana', 'notes'=>'PribadiGuru'])->assertRedirect();
         $this->get('/guru'.$path)->assertOk()->assertSee('PribadiGuru');
         $this->actingAs($admin)->get($path)->assertOk()->assertSee('PesanRahasia')->assertDontSee('PribadiGuru');
+        $card = ['student'=>$person['student'],'date'=>'2027-01-04'];
+        $this->post('/kbm/rapor',$card+['action'=>'draft'])->assertRedirect();
+        $this->get('/kbm/rekap?'.http_build_query($card+['period'=>'semester']))->assertOk()->assertSee('Verifikasi dan kunci permanen');
         $pamong = $this->staff('teacher');
         PamongPermission::create(['user_id'=>$pamong->id, 'menu_permissions'=>['rpp_journals'], 'crud_permissions'=>['rpp_journals'=>['view']]]);
         DB::table('pamong_siswa')->insert(['siswa_id'=>$s->id, 'pamong_id'=>$pamong->id]);

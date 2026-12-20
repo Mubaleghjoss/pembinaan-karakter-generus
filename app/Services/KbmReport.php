@@ -20,7 +20,7 @@ final class KbmReport
             'day' => [$d, $d],
             'week' => [$d->startOfWeek(1), $d->endOfWeek(0)],
             'month' => [$d->startOfMonth(), $d->endOfMonth()],
-            'semester' => $d->month <= 6 ? [$d->startOfYear(), $d->month(6)->endOfMonth()] : [$d->month(7)->startOfMonth(), $d->endOfYear()],
+            'semester' => $d->month <= 6 ? [$d->startOfYear(), $d->startOfMonth()->month(6)->endOfMonth()] : [$d->month(7)->startOfMonth(), $d->endOfYear()],
             'year' => [$d->startOfYear(), $d->endOfYear()],
         };
         return [max('2027-01-01', $start->toDateString()), min('2027-12-31', $end->toDateString())];
@@ -56,7 +56,7 @@ final class KbmReport
             $delivery = DB::table('kbm_deliveries')->whereIn('lesson_id', $lessons)->whereIn('grade', $grades)
                 ->get(['lesson_id','grade','pos','percent'])->keyBy(fn ($d) => "$d->lesson_id:$d->grade:$d->pos");
             $scores = DB::table('kbm_assessments')->whereIn('lesson_id', $lessons)->whereIntegerInRaw('siswa_id', $ids)
-                ->orderBy('id')->get(['lesson_id','siswa_id','target','rating'])->groupBy('lesson_id');
+                ->orderBy('id')->get(['id','rubric','lesson_id','siswa_id','target','rating'])->groupBy('lesson_id');
             foreach ($batch as $r) {
                 $minutes = json_decode($r->minutes ?? 'null', true);
                 if (!$minutes) {
@@ -92,17 +92,22 @@ final class KbmReport
                 }
                 foreach ($scores->get($r->uuid, []) as $a) {
                     if (isset($mapped[$a->target])) {
-                        $ratings[$mapped[$a->target]][$a->siswa_id][$a->target] = [$a->rating, $date];
+                        $ratings[$mapped[$a->target]][$a->siswa_id][$a->target] = [$a->rating, $date, $a->id, $a->rubric];
                     }
                 }
             }
         }
         $students = $details = $counts = [];
+        $tasks = collect();
+        if ($roster->count() === 1) {
+            $learner = $roster->first();
+            $tasks = app(KbmEvidence::class)->tasks(array_column($ratings[$learner->school_grade][$learner->id] ?? [],2));
+        }
         foreach ($roster as $student => $s) {
             $grade = $s->school_grade;
             $summary = ['possible'=>0,'assessed'=>0,'sum'=>0,'remedial'=>0,'overdue'=>0,'rotation'=>0,'murojaah'=>0];
             foreach ($targets[$grade] ?? [] as $key => $target) {
-                [$rating, $rated] = $ratings[$grade][$s->id][$key] ?? [null,null];
+                [$rating, $rated, $assessment, $rubric] = $ratings[$grade][$s->id][$key] ?? [null,null,null,null];
                 $summary['possible']++;
                 $summary['assessed'] += (int) ($rating !== null);
                 $summary['sum'] += $rating ?? 0;
@@ -118,7 +123,8 @@ final class KbmReport
                     $summary[$action]++;
                 }
                 if ($roster->count() === 1) {
-                    $details[] = $target + compact('rating','rated','action','due','overdue');
+                    $details[] = $target + compact('rating','rated','action','due','overdue')
+                        + ['rubric'=>json_decode($rubric ?? 'null',true),'tasks'=>$tasks->get($assessment,[])];
                 }
             }
             $students[] = ['student'=>$student,'name'=>$s->nama,'grade'=>$grade] + $this->metrics($summary);
@@ -158,6 +164,8 @@ final class KbmReport
     {
         // Ordered intervals: count only the uncovered tail, even across parallel rooms and roles.
         $result = $until = [];
+        $actual = DB::table('kbm_duties')->whereIn('lesson_id',$rows->pluck('uuid'))->whereNotNull('checked_out')
+            ->when($only, fn ($q) => $q->where('teacher_profile_id',$only))->get()->keyBy(fn ($d) => "$d->lesson_id:$d->teacher_profile_id");
         foreach ($rows as $r) {
             $date = $r->session_date->toDateString();
             $start = strtotime($date.' '.KbmPlanner::clock($r->start_time).' +0700');
@@ -171,6 +179,11 @@ final class KbmReport
                     continue;
                 }
                 $result[$id] ??= ['teacher'=>KbmGroups::teacherKey($id),'name'=>$assignment->teacher->publicDisplayName(),'minutes'=>0];
+                $record = $actual->get("$r->uuid:$id");
+                $result[$id]['actual_seconds'] ??= 0;
+                if ($record) {
+                    $result[$id]['actual_seconds'] += strtotime($record->checked_out)-strtotime($record->checked_in);
+                }
                 $result[$id]['minutes'] += max(0, $end - max($start, $until[$id] ?? 0)) / 60;
                 $until[$id] = max($until[$id] ?? 0, $end);
                 $result[$id]['hours'] = round($result[$id]['minutes'] / 60, 2);

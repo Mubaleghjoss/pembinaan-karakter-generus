@@ -8,6 +8,8 @@ use App\Models\Siswa;
 use App\Models\TeacherScheduleSession;
 use App\Models\User;
 use App\Services\KbmGroups;
+use App\Services\KbmDuty;
+use App\Services\KbmEvidence;
 use App\Services\KbmPlanner;
 use App\Services\KbmRoom;
 use App\Services\KbmTargets;
@@ -95,6 +97,7 @@ class KbmController extends Controller
             throw ValidationException::withMessages(['from_draft' => 'Pilih draf terlebih dahulu.']);
         }
         $settings = $request->validate([
+            'capacity'=>'nullable|integer|between:1,1000',
             'groups' => 'sometimes|array|max:400', 'groups.*' => 'required|string|max:32',
             'pins' => 'sometimes|array|max:1500', 'pins.*' => 'required|string|regex:/^[a-f0-9]{64}$/D',
             'moves' => 'sometimes|array|max:1500', 'moves.*' => 'required|date_format:Y-m-d',
@@ -210,10 +213,69 @@ class KbmController extends Controller
         $scope = $role === 'ortu' ? 'siswa' : $role;
         [$rows, $grades] = $this->visible($request, $scope, null);
         $data = $service->build($request, $input, $rows, $grades, $scope, $this->actor($request));
+        if ($input['period'] === 'semester' && count($data['students']) === 1 && in_array($role,['admin','ortu','siswa'],true)) {
+            $id = app(KbmRoom::class)->roster($request,$scope,$grades,$this->actor($request)->id)->get($data['students'][0]['student'])?->id;
+            abort_unless($id,404);
+            $data['rapor'] = app(KbmEvidence::class)->card($data,$id,$role === 'admin');
+        }
         if (isset($input['format'])) {
             return app(\App\Services\KbmReportExport::class)->download($data, $input['format']);
         }
         return response()->json(compact('role', 'data'))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function rapor(Request $request)
+    {
+        abort_unless($this->role($request) === 'admin',403);
+        $input = $request->validate(['date'=>'required|date_format:Y-m-d|starts_with:2027-',
+            'student'=>'required|string|size:64','action'=>'required|string|in:draft,verify','id'=>'required_if:action,verify|uuid']);
+        $student = app(KbmRoom::class)->roster($request,'admin',KbmTargets::GRADES,$this->actor($request)->id)->get($input['student']);
+        abort_unless($student,404);
+        return DB::transaction(function () use ($request,$input,$student) {
+            Siswa::active()->whereKey($student->id)->lockForUpdate()->firstOrFail();
+            [$rows,$grades] = $this->visible($request,'admin',null);
+            $report = app(\App\Services\KbmReport::class)->build($request,$input+['period'=>'semester'],$rows,$grades,'admin',$this->actor($request));
+            $card = app(KbmEvidence::class)->card($report,$student->id,true,$input+['actor'=>$this->actor($request)->id]);
+            return response()->json(['data'=>$card])->header('Cache-Control','private, no-store');
+        },3);
+    }
+
+    public function duty(Request $request, string $id)
+    {
+        $role = $this->role($request);
+        abort_unless(in_array($role,['admin','guru'],true),403);
+        $actor = $this->actor($request);
+        $profile = $role === 'guru' ? $actor->teacherProfile->id : null;
+        $service = app(KbmDuty::class);
+        $data = DB::transaction(function () use ($request,$role,$id,$actor,$profile,$service) {
+            if ($profile && $request->isMethod('put')) {
+                \App\Models\TeacherProfile::whereKey($profile)->where('user_id',$actor->id)->where('is_active',true)->lockForUpdate()->firstOrFail();
+            }
+            $row = $this->visible($request,$role,$id)[0]->first();
+            abort_unless($row->minutes,404);
+            if (!$request->isMethod('put')) {
+                return $service->detail($row,$profile);
+            }
+            $rules = $profile ? ['action'=>'required|string|in:in,out'] : [
+                'action'=>'required|string|in:cover,swap','main'=>'required|string|size:64','teacher'=>'required|string|size:64',
+                'swap_with'=>'required_if:action,swap|prohibited_unless:action,swap|uuid','reason'=>'required|string|max:500'];
+            if (array_diff(array_keys($request->all()),array_keys($rules))) {
+                throw ValidationException::withMessages(['action'=>'Kolom tidak diizinkan.']);
+            }
+            $input = $request->validate($rules);
+            if ($profile) {
+                return $service->punch($row,$profile,$actor->id,$input['action']);
+            }
+            $rows = [$row];
+            if ($input['action'] === 'swap') {
+                $other = $this->visible($request,'admin',$input['swap_with'])[0]->first();
+                abort_unless($other->minutes,404);
+                $rows[] = $other;
+            }
+            $service->change($rows,$input,$actor->id);
+            return ['action'=>$input['action']];
+        },3);
+        return response()->json(compact('data'))->header('Cache-Control','private, no-store');
     }
 
     private function visible(Request $request, string $role, ?string $id, ?string $month = null)
@@ -243,7 +305,7 @@ class KbmController extends Controller
             // Linked groups may span both levels. Filter by exact grade before resolving IDs.
         }
         if ($request->isMethod('put')) {
-            $query->lockForUpdate();
+            $query->lockForUpdate()->with(['assignments'=>fn ($q) => $q->lockForUpdate()]);
         }
         $rows = $query->get()->filter(fn ($row) => array_intersect($grades, KbmGroups::grades($row->rombel)))
             ->values()->each(function ($row) {
@@ -251,6 +313,11 @@ class KbmController extends Controller
                 $row->uuid = KbmPlanner::lessonId($row->id);
             }
         });
+        if ($role === 'guru' && $request->isMethod('put')) {
+            // Recheck the locked assignment, not just the pre-lock existence subquery.
+            $rows = $rows->filter(fn ($r) => $r->assignments->contains(fn ($a) =>
+                $a->teacher_profile_id == $actor->teacherProfile->id && $a->confirmation_status !== 'declined'));
+        }
         // Resolve provisional IDs only inside the same authorized schedule scope.
         if ($id) {
             $rows = $rows->whereStrict('uuid', $id);

@@ -239,6 +239,25 @@ else
     echo "INFO=No public storage image found; storage image smoke check skipped."
 fi
 
+# Probe the HTTP workers, not just the CLI route cache. Explicit fail exits
+# (not ERR) leave current in place and skip pruning pending operator review.
+# A valid synthetic UUID reaches auth before any lesson lookup. Older releases
+# also have the other routes, so check the newly introduced duty endpoint too.
+for endpoint in sessions schedule reports sessions/00000000-0000-4000-8000-000000000000/duty; do
+    api_path="/api/v1/kbm/$endpoint"
+    if ! status="$(curl -q --silent --show-error --max-time 20 --request GET \
+        --header 'Accept: application/json' --header 'Cache-Control: no-cache' \
+        --output /dev/null --write-out '%{http_code}' "$STAGING_URL$api_path")"; then
+        fail "KBM probe transport failure for $api_path; activation unverified, current retained."
+    fi
+    echo "KBM_GET=$api_path HTTP=$status"
+    case "$status" in
+        401) ;;
+        404) fail "BLOCKED: possible stale PHP runtime or missing route ($api_path HTTP 404); current retained. See docs/STAGING_KBM.md." ;;
+        *) fail "Unexpected HTTP $status for $api_path (expected 401); current retained for review." ;;
+    esac
+done
+
 # Keep the active release, its predecessor, and up to four newer inactive releases.
 current_release="$(readlink -f "$CURRENT_LINK")"
 retained_inactive=0

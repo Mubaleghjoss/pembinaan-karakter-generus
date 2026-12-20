@@ -56,6 +56,8 @@ final class KbmPlanner
         $teachers = $lock(TeacherProfile::eligible())->with(['user' => $lock, 'user.role'])->orderBy('id')->get()
             ->filter(fn ($t) => $t->canServeRole('main') && (! $t->user_id || ($t->user?->isActive() && ! $t->user->isLocked())))
             ->keyBy('id');
+        $capacity = (int)($settings['capacity'] ?? 0);
+        $counts = $capacity ? $lock(\App\Models\Siswa::active()->whereIn('school_grade',KbmTargets::GRADES))->pluck('school_grade')->countBy()->all() : [];
         $busy = $load = $classes = $slots = [];
         $existing = $lock(TeacherScheduleSession::where('session_date', '>=', $from)->where('session_date', '<', $until))
             ->with(['assignments' => $lock])->orderBy('id')->get();
@@ -147,6 +149,7 @@ final class KbmPlanner
             if (! $period) {
                 uksort($pool, fn ($a, $b) => [!isset($pinned[$a]), $pool[$a]->count()] <=> [!isset($pinned[$b]), $pool[$b]->count()]);
             }
+            $placed = [];
             foreach ($pool as $group => $choices) {
                 if (isset($pinned[$group])) {
                     $reserved[$month][$pinned[$group]]--;
@@ -206,7 +209,26 @@ final class KbmPlanner
                         }
                     }
                 }
-                $sessions[] = [
+                $room = [];
+                if ($capacity) {
+                    $size = array_sum(array_intersect_key($counts,array_flip($grades)));
+                    if ($size > $capacity) {
+                        $gaps[] = "$slot: kapasitas $size/$capacity";
+                    }
+                    $merge = null;
+                    if ($teacher) {
+                        $placed[$group] = [$teacher,$size];
+                    } elseif (!$period && !$conflicts && !$pin && !isset($immutable[$date])) {
+                        foreach ($placed as $candidate=>[$assigned,$taken]) {
+                            if ($taken + $size <= $capacity && $choices->has($assigned->id)) {
+                                $merge = $candidate;
+                                break;
+                            }
+                        }
+                    }
+                    $room = ['headcount'=>$size,'merge_with'=>$merge];
+                }
+                $sessions[] = $room + [
                     'date' => $date, 'semester' => $semester, 'rombel' => $group,
                     'start_time' => substr($start, 0, 5), 'end_time' => substr($end, 0, 5),
                     'teacher' => $teacher?->publicDisplayName(), 'profile' => $teacher?->id,

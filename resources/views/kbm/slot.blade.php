@@ -1,6 +1,10 @@
 <div class="space-y-2">
     <h3 class="font-bold">{{ $row['date'] }} · {{ strtoupper($row['rombel']) }} · {{ $row['start_time'] }}–{{ $row['end_time'] }}</h3>
     <p>{{ $row['teacher'] ?? 'Guru belum tersedia' }}</p>
+    @isset($row['headcount'])
+        <p>Siswa aktif: {{ $row['headcount'] }} / {{ $plan['capacity'] }}</p>
+        @if($row['merge_with'])<p>Saran: gabung dengan {{ $row['merge_with'] }}. Atur ulang rombel di draf baru dan periksa kembali.</p>@endif
+    @endisset
     @if($section === 'review' && isset($plan['pins'][$row['slot']]))
         <p>Guru dikunci · {{ substr($plan['pins'][$row['slot']],0,6) }}</p>
     @endif
