@@ -29,6 +29,8 @@ final class RestrictGuruApi
                         $allowed[] = KbmController::class.'@reminders';
                         $allowed[] = KbmController::class.'@room';
                         $allowed[] = KbmController::class.'@duty';
+                        $allowed[] = KbmController::class.'@attendance';
+                        $allowed[] = KbmController::class.'@attendanceSubmit';
                         $allowed[] = KbmController::class.'@journal';
                     }
                     abort_unless(in_array($action, $allowed, true), 403);

@@ -47,7 +47,9 @@ class KbmWebTest extends TestCase
         $input = ['semester'=>'2','start_time'=>'19:30','minutes'=>KbmTargets::DEFAULTS,'room_lines'=>"Aula Barat 20\nTimur 30",
             'group_lines'=>"default 7+8+9,10+11+12\n2027-01-04:other 7+8+9+10+11+12"];
         $url = $this->post('/kbm/rencana', $input)->assertRedirect()->headers->get('Location');
-        $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Aula Barat')->assertSee('Penempatan ruang')->assertSee('Ganti atau kunci guru')->assertDontSee('Terbitkan jadwal');
+        $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Aula Barat')->assertSee('Penempatan ruang')->assertSee('Ganti atau kunci guru')
+            ->assertSee('Cakupan kurikulum')->assertSee('Jadwal belum siap')->assertSee('Rujukan manual belum diverifikasi')
+            ->assertDontSee('Terbitkan jadwal');
         $next = $this->post('/kbm/rencana', ['from_draft'=>basename($url)])->assertRedirect()->headers->get('Location');
         $this->assertNotSame($url, $next);
         $this->get($next)->assertOk()->assertSee('K7-8-9-10-11-12');
@@ -106,6 +108,22 @@ class KbmWebTest extends TestCase
         $room = '/guru'.$path.'/ruang';
         $report = $this->actingAs($guru)->get('/guru'.$path)->assertOk()->assertSee('Ruang mengajar')->viewData('report');
         $person = collect($report['students'])->firstWhere('name', 'MuridSatu');
+        $attendancePage = '/guru/kbm/presensi';
+        $this->get($attendancePage)->assertOk()->assertSee('Belum ada presensi guru');
+        DB::table('kbm_duties')->insert(['lesson_id'=>$lesson['id'], 'teacher_profile_id'=>$guru->teacherProfile->id,
+            'guru_id'=>$guru->id, 'checked_in'=>'2027-01-04 19:30:00']);
+        $save = $attendancePage.'/'.$lesson['id'];
+        $record = $this->get($attendancePage)->assertSee('Keluar sekarang')->viewData('records')[0];
+        $this->put($save, ['action'=>'out','version'=>$record['version']])->assertRedirect($attendancePage);
+        $record = $this->get($attendancePage)->viewData('records')[0];
+        $correction = ['action'=>'correct', 'version'=>$record['version'], 'in'=>'2027-01-04 19:35:00', 'out'=>'2027-01-04 20:35:00'];
+        $this->put($save, $correction)->assertStatus(422)->assertSessionMissing('_old_input');
+        $this->put($save, $correction+['reason'=>'Keluar terlambat'])->assertRedirect();
+        $pending = $this->actingAs($admin)->get('/kbm/presensi')->assertSee('Setujui')->viewData('records')[0];
+        $this->put('/kbm/presensi/'.$pending['history'][0]['id'], ['action'=>'approve','note'=>'Sesuai'])->assertRedirect();
+        $record = $this->actingAs($guru)->get($attendancePage)->viewData('records')[0];
+        $this->assertSame('2027-01-04 21:05:00', $record['original_out']);
+        $this->assertSame($correction['out'], $record['out']);
         $this->post($room, ['_method'=>'PUT', '_token'=>csrf_token(), 'action'=>'delivery', 'grade'=>'smp_7', 'pos'=>'other',
             'percent'=>'75', 'handover'=>'PesanRahasia'])->assertRedirect();
         $attendance = ['action'=>'presence', 'student'=>$person['student'], 'status'=>'hadir'];
@@ -122,7 +140,8 @@ class KbmWebTest extends TestCase
         $recap = '/kbm/rekap?'.http_build_query($card+['period'=>'semester']);
         $this->get($recap)->assertOk()->assertSee('Verifikasi dan kunci permanen')
             ->assertSee('Konteks terverifikasi')->assertSee('Belum ada bukti terverifikasi bertanggal');
-        $this->actingAs($guru)->get('/guru'.$recap)->assertOk()->assertDontSee('Konteks terverifikasi');
+        $this->actingAs($guru)->get('/guru'.$recap.'&window=all')->assertOk()->assertDontSee('Konteks terverifikasi')
+            ->assertSee('Langkah berikutnya')->assertSee('Nilai 4/5')->assertSee('Saring pengingat')->assertDontSee('PribadiGuru');
         $this->actingAs($admin);
         $pamong = $this->staff('teacher');
         PamongPermission::create(['user_id'=>$pamong->id, 'menu_permissions'=>['rpp_journals'], 'crud_permissions'=>['rpp_journals'=>['view']]]);

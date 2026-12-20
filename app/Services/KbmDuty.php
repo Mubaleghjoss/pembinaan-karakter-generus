@@ -11,10 +11,10 @@ use Illuminate\Support\Str;
 
 final class KbmDuty
 {
-    public function detail(TeacherScheduleSession $row, ?int $profile): array
+    public function detail(TeacherScheduleSession $row, ?int $profile, int $actor): array
     {
         $records = DB::table('kbm_duties')->where('lesson_id', $row->uuid)
-            ->when($profile, fn ($q) => $q->where('teacher_profile_id', $profile))->get()
+            ->when($profile, fn ($q) => $q->where('teacher_profile_id', $profile)->where('guru_id', $actor))->get()
             ->map(fn ($d) => ['teacher'=>KbmGroups::teacherKey($d->teacher_profile_id), 'in'=>$d->checked_in,
                 'out'=>$d->checked_out, 'seconds'=>$d->checked_out ? strtotime($d->checked_out)-strtotime($d->checked_in) : null]);
         $data = ['records'=>$records->all()];
@@ -36,13 +36,18 @@ final class KbmDuty
             $time = $now->format('H:i:s');
             abort_if($open || DB::table('kbm_duties')->where($key)->exists() || $date !== $now->toDateString()
                 || $time < KbmPlanner::clock($row->start_time) || $time >= KbmPlanner::clock($row->end_time), 409, 'Di luar sesi atau sudah masuk.');
+            abort_if(DB::table('kbm_duties')->where('teacher_profile_id', $profile)->where('checked_out', '>', $now)->lockForUpdate()->first(), 409, 'Tugas bertabrakan.');
             DB::table('kbm_duties')->insert($key + ['guru_id'=>$actor,'checked_in'=>$now]);
         } else {
             abort_unless($open && $open->lesson_id === $row->uuid && (int)$open->guru_id === $actor
                 && $open->checked_in < $now->toDateTimeString(), 409, 'Tidak ada tugas terbuka yang sesuai.');
+            abort_if(substr($open->checked_in, 0, 10) !== $now->toDateString()
+                || DB::table('kbm_duty_corrections')->where('pending_duty_id', $open->id)->lockForUpdate()->first(),
+                409, 'Periksa koreksi di Presensi guru untuk tugas hari sebelumnya atau pengajuan tertunda.');
+            app(KbmAttendance::class)->noOverlap($open, $open->checked_in, $now->toDateTimeString());
             DB::table('kbm_duties')->where('id',$open->id)->update(['checked_out'=>$now]);
         }
-        return $this->detail($row, $profile);
+        return $this->detail($row, $profile, $actor);
     }
 
     public function change(array $rows, array $input, int $actor): void

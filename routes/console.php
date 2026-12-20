@@ -8,6 +8,12 @@ use Illuminate\Support\Facades\Artisan;
 use App\Services\MobileDeliveryWorker;
 use App\Services\MobileDomainEvents;
 use App\Services\AnnouncementService;
+use App\Services\KbmReminderDigest;
+
+if (config('kbm.scheduled_reminders') === true) {
+    Schedule::call(fn () => app(KbmReminderDigest::class)->tick())
+        ->name('kbm-in-app')->timezone('Asia/Jakarta')->dailyAt('06:00');
+}
 
 Artisan::command('notifications:announcements', function () {
     app(AnnouncementService::class)->tick();

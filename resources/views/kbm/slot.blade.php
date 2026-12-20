@@ -46,7 +46,7 @@
     @elseif($section !== 'calendar')
         <ul class="space-y-1 text-sm">
             @forelse($row['targets'] as $unit)
-                <li>{{ strtoupper(str_replace('_', ' ', $unit['grade'])) }} · {{ $labels[$unit['pos'] ?? ''] ?? 'Referensi' }} · {{ \App\Services\KbmEvidence::display($unit['title']) }}: {{ \App\Services\KbmEvidence::display((string)$unit['unit']) }}
+                <li @if(!empty($unit['first_occurrence'])) id="target-{{ $unit['key'] }}" class="scroll-mt-24" @endif>{{ strtoupper(str_replace('_', ' ', $unit['grade'])) }} · {{ $labels[$unit['pos'] ?? ''] ?? 'Referensi' }} · {{ \App\Services\KbmEvidence::display($unit['title']) }}: {{ \App\Services\KbmEvidence::display((string)$unit['unit']) }}
                     @isset($unit['reference'])
                         <p>Rujukan manual (belum diverifikasi): {{ $unit['reference']['source'] }} · {{ $unit['reference']['context'] }} · {{ $unit['reference']['type'] }} {{ $unit['reference']['from'] }}–{{ $unit['reference']['to'] }}</p>
                     @endisset

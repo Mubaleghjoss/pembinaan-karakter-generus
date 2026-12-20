@@ -43,12 +43,17 @@ final class KbmReport
             $grades = [$roster->first()->school_grade];
         }
         $rows = $rows->filter(fn ($r) => array_intersect($grades, KbmGroups::grades($r->rombel)));
-        $duties = in_array($role, ['admin','guru'], true) ? $this->duties($rows, $role === 'guru' ? $actor->teacherProfile->id : null) : [];
+        $duties = in_array($role, ['admin','guru'], true) ? $this->duties($rows, $role === 'guru' ? $actor->teacherProfile->id : null, $actor->id) : [];
         $now = now('Asia/Jakarta');
         $asOf = min($to, $now->toDateString());
         $groups = $byGrade = $targets = $ratings = [];
         $reminders = [];
         $queue = $input['reminders'] ?? false;
+        $today = $now->toDateString();
+        $window = $input['window'] ?? 'due';
+        $state = $input['state'] ?? 'all';
+        $through = in_array($window, ['all','upcoming'], true) ? $now->copy()->addDays(7)->toDateString() : $today;
+        $hasTasks = [];
         $people = $queue ? $roster->mapWithKeys(fn ($s,$key) => [$s->id => ['student'=>$key,'name'=>$s->nama,'grade'=>$s->school_grade]]) : [];
         $total = self::EMPTY;
         $unmapped = 0;
@@ -61,9 +66,9 @@ final class KbmReport
             $scores = DB::table('kbm_assessments')->whereIn('lesson_id', $lessons)->whereIntegerInRaw('siswa_id', $ids)
                 ->orderBy('id')->get(['id','rubric','lesson_id','siswa_id','target','rating'])->groupBy('lesson_id');
             if ($queue) {
-                $open = DB::table('kbm_followups as f')->leftJoin('kbm_followup_contacts as c','c.task_id','=','f.id')
-                    ->whereIntegerInRaw('assessment_id', $scores->collapse()->pluck('id')->all())->whereNull('completed_at')
-                    ->where('due','<=',$now->toDateString())->get(['f.*','c.contacted_at'])->groupBy('assessment_id');
+                $saved = DB::table('kbm_followups as f')->leftJoin('kbm_followup_contacts as c','c.task_id','=','f.id')
+                    ->whereIntegerInRaw('assessment_id', $scores->collapse()->pluck('id')->all())
+                    ->get(['f.id','f.assessment_id','f.due','f.kind','f.completed_at','c.contacted_at'])->groupBy('assessment_id');
             }
             foreach ($batch as $r) {
                 $minutes = json_decode($r->minutes ?? 'null', true);
@@ -105,7 +110,11 @@ final class KbmReport
                         $grade = $mapped[$a->target];
                         $ratings[$grade][$a->siswa_id][$a->target] = [$a->rating, $date, $a->id, $a->rubric];
                         if ($queue && $a->rating && $people[$a->siswa_id]['grade'] === $grade) {
-                            foreach ($open->get($a->id, []) as $task) {
+                            foreach ($saved->get($a->id, []) as $task) {
+                                $hasTasks[$a->siswa_id][$a->target] = true;
+                                if ($task->completed_at !== null || $task->due > $through) {
+                                    continue;
+                                }
                                 $reminders[] = $people[$a->siswa_id] + ['lesson'=>$r->uuid,'date'=>$date,'target'=>$a->target,
                                     'title'=>$targets[$grade][$a->target]['title'],'assessment'=>KbmEvidence::key($a->id),
                                     'task'=>$task->id,'kind'=>$task->kind,'due'=>$task->due,'contacted'=>$task->contacted_at !== null];
@@ -135,7 +144,7 @@ final class KbmReport
                     default => 'murojaah',
                 };
                 $due = CarbonImmutable::parse($rated ?? $target['first'])->addDays($action === 'murojaah' ? 14 : 7)->toDateString();
-                if ($queue && $due <= $now->toDateString()) {
+                if ($queue && $rating !== null && !isset($hasTasks[$s->id][$key]) && $due <= $today) {
                     $reminders[] = $people[$s->id] + ['target'=>$key,'title'=>$target['title'],'kind'=>$action,'due'=>$due,
                         'lesson'=>null,'date'=>null,'assessment'=>null,'task'=>null,'contacted'=>false];
                 }
@@ -156,12 +165,24 @@ final class KbmReport
             }
         }
         if ($queue) {
-            return collect($reminders)->sortBy('due')->values()->map(fn ($item) => ['title'=>KbmEvidence::display($item['title'])] + $item + [
-                'label'=>KbmEvidence::label($item['kind']), 'overdue'=>$item['due'] < $now->toDateString(),
-                'action'=>!$item['task'] ? null : match ($role) {
+            $markers = app(KbmReminderDigest::class)->markers($today);
+            return collect($reminders)->filter(fn ($item) => match ($state) {
+                'pending' => $item['task'] && !$item['contacted'],
+                'contacted' => $item['contacted'],
+                default => true,
+            })->map(function ($item) use ($today, $role, $markers) {
+                $timing = $item['due'] < $today ? 'late' : ($item['due'] === $today ? 'today' : 'upcoming');
+                $action = !$item['task'] || $timing === 'upcoming' ? null : match ($role) {
                     'guru'=>'complete', 'teacher'=>$item['contacted'] ? null : 'contact', default=>null,
-                },
-            ])->all();
+                };
+                return $item + compact('timing','action') + [
+                    'label'=>KbmEvidence::label($item['kind']), 'overdue'=>$timing === 'late',
+                    'scheduled'=>$item['task'] && isset($markers[hash('sha256', $item['task'])])
+                        && !($role === 'teacher' && $item['contacted']),
+                ];
+            })->filter(fn ($item) => in_array($window, ['all','due'], true) || $item['timing'] === $window)
+                ->sortBy(fn ($item) => [!$item['task'], $role === 'teacher' && $item['contacted'], $item['due'], $item['task']])
+                ->values()->all();
         }
         foreach ($grades as $g) {
             $byGrade[$g] = ($byGrade[$g] ?? ['grade'=>$g] + self::EMPTY) + $this->metrics($counts[$g] ?? []);
@@ -190,12 +211,13 @@ final class KbmReport
         return $counts;
     }
 
-    private function duties(Collection $rows, ?int $only): array
+    private function duties(Collection $rows, ?int $only, int $actor): array
     {
         // Ordered intervals: count only the uncovered tail, even across parallel rooms and roles.
-        $result = $until = [];
+        $result = $until = $intervals = [];
+        $now = now()->timestamp;
         $actual = DB::table('kbm_duties')->whereIn('lesson_id',$rows->pluck('uuid'))->whereNotNull('checked_out')
-            ->when($only, fn ($q) => $q->where('teacher_profile_id',$only))->get()->keyBy(fn ($d) => "$d->lesson_id:$d->teacher_profile_id");
+            ->when($only, fn ($q) => $q->where('teacher_profile_id',$only)->where('guru_id', $actor))->get()->keyBy(fn ($d) => "$d->lesson_id:$d->teacher_profile_id");
         foreach ($rows as $r) {
             $date = $r->session_date->toDateString();
             $start = strtotime($date.' '.KbmPlanner::clock($r->start_time).' +0700');
@@ -212,11 +234,24 @@ final class KbmReport
                 $record = $actual->get("$r->uuid:$id");
                 $result[$id]['actual_seconds'] ??= 0;
                 if ($record) {
-                    $result[$id]['actual_seconds'] += strtotime($record->checked_out)-strtotime($record->checked_in);
+                    $in = strtotime($record->checked_in.' +0700');
+                    $out = strtotime($record->checked_out.' +0700');
+                    if ($in && $out && $out <= $now && max($start, $in) < min($end, $out)) {
+                        $intervals[$id][] = [max($start, $in), min($end, $out)];
+                    }
                 }
                 $result[$id]['minutes'] += max(0, $end - max($start, $until[$id] ?? 0)) / 60;
                 $until[$id] = max($until[$id] ?? 0, $end);
                 $result[$id]['hours'] = round($result[$id]['minutes'] / 60, 2);
+            }
+        }
+        // Check-in order can differ from schedule order. Union clipped intervals per teacher.
+        foreach ($intervals as $id => $pairs) {
+            sort($pairs);
+            $cursor = 0;
+            foreach ($pairs as [$in, $out]) {
+                $result[$id]['actual_seconds'] += max(0, $out - max($in, $cursor));
+                $cursor = max($cursor, $out);
             }
         }
         return array_values($result);

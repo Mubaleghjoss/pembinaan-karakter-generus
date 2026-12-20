@@ -9,6 +9,7 @@ use App\Models\TeacherScheduleSession;
 use App\Models\User;
 use App\Services\KbmGroups;
 use App\Services\KbmDuty;
+use App\Services\KbmAttendance;
 use App\Services\KbmEvidence;
 use App\Services\KbmPlanner;
 use App\Services\KbmRoom;
@@ -193,7 +194,9 @@ class KbmController extends Controller
                     $row['grades']);
             }
         }
+        unset($row);
         return ['data' => $settings + $snapshot + [
+            'coverage' => \App\Services\KbmCoverage::summarize($snapshot['sessions'], $snapshot['gaps']),
             'teachers' => $plan->published_at ? [] : \App\Models\TeacherProfile::eligible()->orderBy('id')->get()
                 ->filter(fn ($t) => $t->canServeRole('main'))->map(fn ($t) => ['key' => KbmGroups::teacherKey($t->id),
                     'name' => $t->publicDisplayName(), 'levels' => $t->rombels, 'nights' => $t->available_nights,
@@ -255,6 +258,9 @@ class KbmController extends Controller
                     ->summary($id, $data['from'], $data['as_of']);
             }
         }
+        if (isset($input['student']) && !isset($input['format'])) {
+            $data['coaching'] = app(\App\Services\KbmCoaching::class)->steps($data, $role);
+        }
         if (($input['format'] ?? null) === 'rapor') {
             $card = $data['rapor'] ?? null;
             abort_unless($card && $card['status'] === 'verified',404);
@@ -296,7 +302,11 @@ class KbmController extends Controller
         $role = $this->reportRole($request);
         $scope = $role === 'ortu' ? 'siswa' : $role;
         [$rows,$grades] = $this->visible($request,$scope,null);
-        $input = $request->validate(['student'=>'nullable|string|regex:/^[a-f0-9]{64}$/D']);
+        $input = $request->validate([
+            'student'=>'nullable|string|regex:/^[a-f0-9]{64}$/D',
+            'window'=>'sometimes|in:due,late,today,upcoming,all',
+            'state'=>'sometimes|in:all,pending,contacted',
+        ]);
         $data = app(\App\Services\KbmReport::class)->build($request,
             $input + ['period'=>'year','date'=>'2027-01-01','reminders'=>true], $rows,$grades,$scope,$this->actor($request));
         return response()->json(compact('role','data'))->header('Cache-Control','private, no-store');
@@ -328,6 +338,43 @@ class KbmController extends Controller
         return response()->json(['data'=>['contacted'=>true]])->header('Cache-Control','private, no-store');
     }
 
+    public function attendance(Request $request)
+    {
+        $role = $this->role($request);
+        abort_unless(in_array($role, ['guru', 'admin'], true), 403);
+        $actor = $this->actor($request);
+        $page = $request->validate(['page'=>'sometimes|integer|min:1|max:100000'])['page'] ?? 1;
+        $data = app(KbmAttendance::class)->listing($role === 'guru' ? $actor->teacherProfile->id : null, $actor->id, $page);
+        return response()->json(compact('data'))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function attendanceSubmit(Request $request, string $id)
+    {
+        abort_unless($this->role($request) === 'guru', 403);
+        $rules = ['action'=>'required|string|in:out,correct', 'version'=>'required|string|size:64'];
+        if ($request->input('action') === 'correct') {
+            $rules += ['in'=>'required|string|date_format:Y-m-d H:i:s', 'out'=>'required|string|date_format:Y-m-d H:i:s', 'reason'=>'required|string|max:500'];
+        }
+        $data = app(KbmAttendance::class)->submit($this->actor($request), $id, $this->attendanceFields($request, $rules));
+        return response()->json(compact('data'))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function attendanceReview(Request $request, string $id)
+    {
+        abort_unless($this->role($request) === 'admin', 403);
+        $input = $this->attendanceFields($request, ['action'=>'required|string|in:approve,reject', 'note'=>'required|string|max:500']);
+        $data = app(KbmAttendance::class)->review($this->actor($request)->id, $id, $input);
+        return response()->json(compact('data'))->header('Cache-Control', 'private, no-store');
+    }
+
+    private function attendanceFields(Request $request, array $rules): array
+    {
+        if (array_diff(array_keys($request->all()), array_keys($rules))) {
+            throw ValidationException::withMessages(['action'=>'Kolom tidak diizinkan.']);
+        }
+        return $request->validate($rules);
+    }
+
     public function duty(Request $request, string $id)
     {
         $role = $this->role($request);
@@ -342,7 +389,7 @@ class KbmController extends Controller
             $row = $this->visible($request,$role,$id)[0]->first();
             abort_unless($row->minutes,404);
             if (!$request->isMethod('put')) {
-                return $service->detail($row,$profile);
+                return $service->detail($row,$profile,$actor->id);
             }
             $rules = $profile ? ['action'=>'required|string|in:in,out'] : [
                 'action'=>'required|string|in:cover,swap','main'=>'required|string|size:64','teacher'=>'required|string|size:64',

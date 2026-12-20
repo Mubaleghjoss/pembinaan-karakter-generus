@@ -13,6 +13,9 @@
                 <a class="btn-secondary" href="{{ route($base.'index') }}">Jadwal saya</a>
                 <a class="btn-secondary" href="{{ route($base.'index', ['kalender'=>'terbit']) }}">Kalender terbit</a>
             @endif
+            @if(in_array($role, ['guru', 'admin'], true))
+                <a class="btn-secondary" href="{{ route($base.'attendance') }}">Presensi guru</a>
+            @endif
             @if($role === 'admin')
                 <a class="btn-primary" href="{{ route('staff.kbm.wizard') }}">Susun semester</a>
             @endif

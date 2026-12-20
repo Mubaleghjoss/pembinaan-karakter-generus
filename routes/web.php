@@ -1363,6 +1363,8 @@ foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'gur
             Route::put('sesi/{id}/jurnal', 'saveJournal')->whereUuid('id')->name('journal');
             if ($portal !== 'siswa') {
                 Route::put('sesi/{id}/tugas','saveDuty')->whereUuid('id')->name('duty');
+                Route::get('presensi', 'attendancePage')->name('attendance');
+                Route::put('presensi/{id}', 'saveAttendance')->whereUuid('id')->middleware('throttle:30,1')->name('attendance.save');
             }
             if ($portal === 'guru') {
                 Route::put('sesi/{id}/ruang', 'saveRoom')->whereUuid('id')->name('room');

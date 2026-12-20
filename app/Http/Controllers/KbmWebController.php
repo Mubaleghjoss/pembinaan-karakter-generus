@@ -65,6 +65,7 @@ final class KbmWebController extends KbmController
         $portal = in_array($role, ['guru', 'siswa', 'ortu'], true) ? $role : 'staff';
         if (in_array($section, ['calendar','recap'], true)) {
             $data['reminders'] = $this->reminders($request)->getData(true)['data'];
+            $data['scheduledCount'] = collect($data['reminders'])->where('scheduled', true)->count();
         }
         return response()->view('kbm.page', $data + compact('role', 'section') + [
             'layout' => 'layouts.'.($portal === 'staff' ? 'app' : $portal),
@@ -121,6 +122,21 @@ final class KbmWebController extends KbmController
         };
         $duty = $report && in_array($role,['admin','guru'],true) ? $this->duty($request,$id)->getData(true)['data'] : null;
         return $this->page($request, 'lesson', compact('lesson', 'report', 'targets', 'fields', 'id','duty'));
+    }
+
+    public function attendancePage(Request $request)
+    {
+        return $this->page($request, 'attendance', $this->attendance($request)->getData(true)['data']);
+    }
+
+    public function saveAttendance(Request $request, string $id)
+    {
+        if ($request->routeIs('guru.kbm.*')) {
+            $this->attendanceSubmit($this->form($request), $id);
+            return to_route('guru.kbm.attendance')->with('success', 'Presensi atau pengajuan tersimpan.');
+        }
+        $this->attendanceReview($this->form($request), $id);
+        return to_route('staff.kbm.attendance')->with('success', 'Keputusan tersimpan.');
     }
 
     public function saveDuty(Request $request, string $id)

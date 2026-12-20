@@ -72,6 +72,39 @@ class KbmMobileTest extends TestCase
         $this->token($fresh)->getJson('/api/v1/kbm/sessions')->assertForbidden();
     }
 
+    public function test_semester_coverage_counts_original_grades_not_combined_sessions(): void
+    {
+        $this->travelTo(now('Asia/Jakarta')->setDate(2026, 12, 1));
+        $admin = $this->staff('admin');
+        $this->teacher('smp');
+        $this->teacher('sma');
+        MateriTarget::query()->whereIn('target_grade', KbmTargets::GRADES)->update(['is_active' => false]);
+        foreach (KbmTargets::GRADES as $grade) {
+            foreach (['makna_al_quran', 'makna_al_hadits', 'tajwid'] as $category) {
+                MateriTarget::create(['target_grade' => $grade, 'category' => $category, 'title' => 'Simulasi',
+                    'description' => 'A;B', 'semester' => 2, 'is_active' => true, 'created_by' => $admin->id]);
+            }
+        }
+        $url = '/api/v1/kbm/drafts';
+        $draft = $this->token($admin->createToken('admin')->plainTextToken)->postJson($url, [
+            'semester' => 2, 'start_time' => '19:30', 'excluded_dates' => ['2027-01-01'],
+        ])->assertOk()->assertJsonPath('data.publishable', true)->json('data');
+        $coverage = $draft['coverage'];
+        $this->assertTrue($coverage['schedule_ready']);
+        $this->assertTrue($coverage['needs_review']);
+        $this->assertSame(77, $coverage['meeting_days']);
+        $this->assertSame(KbmTargets::GRADES, array_column($coverage['grades'], 'grade'));
+        foreach ($coverage['grades'] as $grade) {
+            $this->assertCount(3, $grade['positions']);
+            foreach ($grade['positions'] as $pos) {
+                $this->assertSame([77, 77, 2310, 1, 2], [$pos['meetings'], $pos['assigned_meetings'],
+                    $pos['minutes'], $pos['targets'], $pos['parts']]);
+                $this->assertSame(['missing_reference'], array_column($pos['issues'], 'code'));
+            }
+        }
+        $this->getJson($url.'/'.$draft['id'])->assertOk()->assertJsonPath('data.coverage', $coverage);
+    }
+
     public function test_publish_catalog_distribution_scope_ownership_and_end_time(): void
     {
         Notification::fake();
@@ -402,7 +435,8 @@ class KbmMobileTest extends TestCase
         $this->travelTo(now('Asia/Jakarta')->setDate(2027,2,12));
         $child = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
         $url = "$base/reports?date=2027-01-04&period=semester";
-        $key = $this->getJson($url)->assertOk()->assertJsonMissingPath('data.verified_context')->json('data.students.0.student');
+        $key = $this->getJson($url)->assertOk()->assertJsonMissingPath('data.verified_context')
+            ->assertJsonMissingPath('data.coaching')->json('data.students.0.student');
         $url .= "&student=$key";
         $other = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
         foreach ([[$child,'2027-01-01','verified'],[$child,'2027-01-01','verified'],[$child,'2027-01-02','rejected'],
@@ -427,9 +461,11 @@ class KbmMobileTest extends TestCase
         }
         $expected = ['quran_days'=>1,'task_days'=>2,'linked_characters'=>1,'net_task_points'=>5];
         $this->getJson($url)->assertOk()->assertJsonPath('data.verified_context',$expected)
+            ->assertJsonPath('data.coaching.0.source','quran_days')->assertJsonPath('data.coaching.1.source','task_days')
             ->assertJsonPath('data.metrics.mastery_mean',null)->assertDontSee('PrivateEvidence');
         $this->getJson(str_replace('semester','month',$url))->assertJsonMissingPath('data.verified_context');
-        $this->token($guru->createToken('guru',['kbm:guru'])->plainTextToken)->getJson($url)->assertOk()->assertJsonMissingPath('data.verified_context');
+        $this->token($guru->createToken('guru',['kbm:guru'])->plainTextToken)->getJson($url)->assertOk()
+            ->assertJsonMissingPath('data.verified_context')->assertJsonPath('data.coaching', []);
         foreach (['ortu','siswa'] as $role) {
             $this->token($child->createToken('self',[$role])->plainTextToken)->getJson($url)->assertOk()
                 ->assertJsonPath('data.verified_context',$expected)->assertDontSee('PrivateEvidence');
@@ -521,6 +557,75 @@ class KbmMobileTest extends TestCase
         $this->assertDatabaseCount('kbm_replacements',2);
     }
 
+    public function test_forgotten_checkout_and_review_survive_assignment_change(): void
+    {
+        \Illuminate\Support\Facades\Http::preventStrayRequests();
+        $this->withoutVite();
+        [$input,$rows,$admin] = $this->publishedFixture();
+        $base = '/api/v1/kbm';
+        $list = "$base/attendance";
+        $draft = $this->postJson("$base/drafts",$input)->assertOk()->json('data.id');
+        $this->postJson("$base/drafts/$draft/publish",['confirm'=>true])->assertOk();
+        $lesson = \App\Services\KbmPlanner::lessonId($rows['smp']->id);
+        $path = "$base/sessions/$lesson/duty";
+        $assignment = $rows['smp']->assignments()->where('role','main')->first();
+        $user = $assignment->teacher->user;
+        $guru = $user->createToken('g',['kbm:guru'])->plainTextToken;
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027,1,4)->setTime(19,31));
+        $this->token($guru)->putJson($path,['action'=>'in'])->assertOk();
+        $this->travel(1)->day();
+        $this->putJson($path,['action'=>'out'])->assertConflict();
+        $assignment->updateQuietly(['confirmation_status'=>'declined']);
+        $this->getJson($path)->assertNotFound();
+        $version = $this->getJson($list)->assertOk()->assertJsonPath('data.records.0.lesson',$lesson)->json('data.records.0.version');
+        $input = ['action'=>'correct','version'=>$version,'in'=>'2027-01-04 19:31:00','out'=>'2027-01-04 20:00:00','reason'=>'Lupa keluar'];
+        $url = "$list/$lesson";
+        $this->putJson($url,['reason'=>' ']+$input)->assertUnprocessable();
+        $this->putJson($url,['out'=>'2027-01-05 01:00:00']+$input)->assertConflict();
+        $this->token($admin)->putJson($url,$input)->assertForbidden();
+        $this->token($this->teacher('smp')->createToken('g')->plainTextToken)->getJson($list)->assertJsonCount(0,'data.records');
+        $this->putJson($url,$input)->assertNotFound();
+        $id = $this->token($guru)->putJson($url,$input)->assertOk()->json('data.id');
+        $this->putJson($url,$input)->assertConflict();
+        $review = "$list/corrections/$id";
+        $yes = ['action'=>'approve','note'=>'Diperiksa'];
+        $this->putJson($review,$yes)->assertForbidden();
+        $this->assertDatabaseHas('kbm_duties',['lesson_id'=>$lesson,'checked_out'=>null]);
+        $this->token($admin)->putJson($review,['action'=>'reject']+$yes)->assertOk();
+        $this->putJson($review,$yes)->assertConflict();
+        $this->token($guru)->putJson($url,$input)->assertConflict();
+        $input['version'] = $this->getJson($list)->json('data.records.0.version');
+        $id = $this->putJson($url,$input)->assertOk()->json('data.id');
+        $review = "$list/corrections/$id";
+        $duties = DB::table('kbm_duties');
+        $duties->update(['checked_in'=>'2027-01-04 19:32:00']);
+        $this->token($admin)->putJson($review,$yes)->assertConflict();
+        $duties->update(['checked_in'=>$input['in']]);
+        $other = (string) \Illuminate\Support\Str::uuid();
+        $duties->insert(['lesson_id'=>$other,'teacher_profile_id'=>$user->teacherProfile->id,'guru_id'=>$user->id,
+            'checked_in'=>'2027-01-04 19:59:00','checked_out'=>'2027-01-04 20:30:00']);
+        $this->putJson($review,$yes)->assertConflict();
+        DB::table('kbm_duties')->where('lesson_id',$other)->update(['checked_in'=>$input['out']]);
+        if (DB::getDriverName() === 'sqlite') {
+            // Simulate losing the pending slot between the duty update and decision.
+            DB::unprepared("CREATE TRIGGER lose_slot AFTER UPDATE OF checked_out ON kbm_duties
+                BEGIN UPDATE kbm_duty_corrections SET pending_duty_id = NULL WHERE pending_duty_id = NEW.id; END");
+            try {
+                $this->putJson($review,$yes)->assertConflict();
+                $this->assertDatabaseHas('kbm_duties',['lesson_id'=>$lesson,'checked_out'=>null]);
+                $this->assertDatabaseHas('kbm_duty_corrections',['uuid'=>$id,'status'=>'pending']);
+            } finally {
+                DB::unprepared('DROP TRIGGER lose_slot');
+            }
+        }
+        $this->putJson($review,$yes)->assertOk()->assertJsonPath('data.status','approved');
+        $this->putJson($review,$yes)->assertConflict();
+        $this->token($guru)->getJson($list)->assertJsonPath('data.records.1.original_out',null)->assertJsonPath('data.records.1.out',$input['out']);
+        $this->actingAs($user, 'web')->get('/guru/kbm/presensi')->assertOk()->assertSee('Lupa keluar')->assertSee('Disetujui');
+        $this->actingAs($this->staff('admin'))->get('/kbm/presensi')->assertOk()->assertSee('Diperiksa');
+        Notification::assertNothingSent();
+    }
+
     public function test_emergency_and_real_duty_are_scoped(): void
     {
         [$input,$rows,$admin] = $this->publishedFixture();
@@ -544,6 +649,9 @@ class KbmMobileTest extends TestCase
         $this->travel(20)->minutes();
         $this->putJson($path,['action'=>'out'])->assertOk()->assertJsonPath('data.records.0.seconds',1200);
         $this->getJson("$base/reports?period=day&date=2027-01-04")->assertJsonPath('data.duties.0.actual_seconds',1200);
+        $this->travel(2)->days();
+        DB::table('kbm_duties')->update(['checked_out'=>'2027-01-05 20:00:00']);
+        $this->getJson("$base/reports?period=day&date=2027-01-04")->assertJsonPath('data.duties.0.actual_seconds',5340);
         Notification::assertNothingSent();
     }
 
@@ -629,6 +737,20 @@ class KbmMobileTest extends TestCase
         $notice = collect($this->getJson($queue)->assertOk()->assertDontSee('NotVisible')->json('data'))->firstWhere('kind','hafalan_90');
         $this->assertSame('Deres hafalan (90 hari)', $notice['label']);
         $this->assertNull($notice['action']);
+        $this->assertFalse($notice['scheduled']);
+        $this->getJson($report.'&student='.$student)->assertJsonPath('data.coaching.0.source','task')
+            ->assertJsonPath('data.coaching.0.action','Dampingi satu latihan dan bantu anak menunjukkan hasilnya kepada guru.');
+        config(['cache.stores.file'=>['driver'=>'array']]);
+        $digest = app(\App\Services\KbmReminderDigest::class);
+        $digest->tick();
+        config(['kbm.scheduled_reminders'=>true]);
+        $this->assertSame([], $digest->markers('2027-04-04'));
+        $digest->tick();
+        $first = $digest->markers('2027-04-04');
+        $this->assertArrayHasKey(hash('sha256', $notice['task']), $first);
+        $digest->tick();
+        $this->assertSame($first, $digest->markers('2027-04-04'));
+        $this->getJson($queue.'?window=today')->assertJsonPath('data.0.scheduled',true)->assertJsonPath('data.0.action',null);
         $contact = "$base/sessions/{$notice['lesson']}/contact";
         $fields = $pair+['task'=>$notice['task']];
         $this->putJson($contact,$fields)->assertForbidden();
@@ -636,7 +758,10 @@ class KbmMobileTest extends TestCase
         PamongPermission::create(['user_id'=>$pamong->id,'menu_permissions'=>['rpp_journals'],'crud_permissions'=>['rpp_journals'=>['view']]]);
         $this->token($pamong->createToken('p')->plainTextToken)->putJson($contact,$fields)->assertNotFound();
         DB::table('pamong_siswa')->insert(['pamong_id'=>$pamong->id,'siswa_id'=>$child->id]);
+        $this->getJson($queue.'?window=today&state=pending')->assertJsonPath('data.0.action','contact')->assertDontSee('NotVisible');
         $this->putJson($contact,$fields)->assertOk();
+        $this->getJson($queue.'?state=pending')->assertDontSee($notice['task']);
+        $this->getJson($queue.'?state=contacted')->assertJsonPath('data.0.action',null)->assertJsonPath('data.0.scheduled',false);
         $this->putJson($contact,$fields)->assertConflict();
         $this->token($guru->createToken('g',['kbm:guru'])->plainTextToken)->getJson($queue)->assertOk()->assertJsonFragment(['contacted'=>true,'action'=>'complete']);
         $this->putJson($path,$fields+['action'=>'complete'])->assertOk();
@@ -680,6 +805,11 @@ class KbmMobileTest extends TestCase
         $feed = collect($this->token($child->createToken('s',['siswa'])->plainTextToken)->getJson("$base/reminders")
             ->assertOk()->assertDontSee('Murojaah')->json('data'))->whereNotNull('task');
         $this->assertCount(3,$feed);
+        $this->getJson("$base/reminders?window=late")->assertJsonCount(2,'data');
+        $this->getJson("$base/reminders?window=invalid")->assertUnprocessable();
+        $this->travelTo(now('Asia/Jakarta')->subDay());
+        $this->token($child->createToken('again',['siswa'])->plainTextToken)->getJson("$base/reminders?window=upcoming")
+            ->assertOk()->assertJsonPath('data.0.timing','upcoming')->assertJsonPath('data.0.action',null);
         $this->assertCount(2,$feed->where('lesson',$lessons[0]->id)->where('overdue',true));
         $this->assertCount(1,$feed->where('lesson',$lessons[1]->id)->where('overdue',false));
     }

@@ -77,15 +77,18 @@ final class KbmReportExport
         $tables = self::tables(['metrics'=>$s['student'],'students'=>[$s['student']], 'details'=>$s['details'],
             'grades'=>[], 'duties'=>[], 'groups'=>[]]);
         unset($tables['Pengajaran (menit-kelas)'], $tables['Kompetensi']);
-        $heading = "Rapor KBM terverifikasi · $s[from] – $s[to] · Versi $card[version] · $card[id]";
-        return $this->pdf($tables, $heading, 'rapor.pdf');
+        $heading = "Rapor KBM terverifikasi · $s[from] – $s[to]";
+        $identity = $s['student']['name'].' · '.strtoupper(str_replace('_', ' ', $s['student']['grade'] ?? '-'));
+        return $this->pdf($tables, $heading, 'rapor.pdf', [
+            'identity' => $identity, 'version' => $card['version'], 'id' => $card['id'],
+        ]);
     }
 
-    private function pdf(array $tables, string $heading, string $filename)
+    private function pdf(array $tables, string $heading, string $filename, ?array $verified = null)
     {
         $pdf = new Dompdf();
         $pdf->setPaper('A4','landscape');
-        $pdf->loadHtml(view('kbm.print',compact('tables','heading'))->render(),'UTF-8');
+        $pdf->loadHtml(view('kbm.print',compact('tables','heading','verified'))->render(),'UTF-8');
         $pdf->render();
         return response($pdf->output(),200,['Cache-Control'=>'private, no-store','Content-Type'=>'application/pdf',
             'Content-Disposition'=>'attachment; filename="'.$filename.'"']);

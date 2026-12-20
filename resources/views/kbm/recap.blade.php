@@ -35,6 +35,24 @@
     <p>Untuk rapor pilih periode semester dan satu siswa.</p>
 </section>
 @endif
+@isset($report['coaching'])
+<section class="pkg-card p-4 space-y-3" id="langkah">
+    <h2 class="font-semibold">Langkah berikutnya · {{ $report['students'][0]['name'] }}</h2>
+    <p>Saran berdasarkan bukti dalam periode terpilih, bukan tugas baru atau nilai rapor. Latihan mandiri dan pendampingan bukan konfirmasi selesai oleh guru.</p>
+    @forelse($report['coaching'] as $step)
+        <div class="pkg-card-soft p-3">
+            <strong>{{ $step['title'] }}</strong>
+            <p>Dasar: {{ $step['reason'] }}</p>
+            <p>{{ $step['action'] }}</p>
+            @if($step['source'] === 'task')
+                <a class="underline" href="{{ route($base.'report', $filters + ['window'=>'all']) }}#pengingat">Periksa pengingat lintas sesi</a>
+            @endif
+        </div>
+    @empty
+        <p class="pkg-empty-state">Belum ada bukti yang dapat digunakan untuk saran.</p>
+    @endforelse
+</section>
+@endisset
 @if(isset($report['verified_context']))
 <section class="pkg-card space-y-3 p-4">
     <h2 class="font-semibold">Konteks terverifikasi · {{ $report['students'][0]['name'] }}</h2>

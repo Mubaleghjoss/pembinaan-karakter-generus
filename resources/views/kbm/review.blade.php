@@ -31,6 +31,7 @@
             </details>
         @endif
     @endif
+    @include('kbm.coverage', ['coverage' => $plan['coverage']])
     @foreach($plan['gaps'] as $gap)
         <p class="text-red-700 dark:text-red-300">{{ $gap }}</p>
     @endforeach

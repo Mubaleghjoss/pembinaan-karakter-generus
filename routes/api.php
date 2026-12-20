@@ -87,6 +87,9 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
         Route::get('reminders','reminders')->middleware('throttle:30,1');
         Route::put('sessions/{id}/contact','contact')->whereUuid('id')->middleware('throttle:30,1');
         Route::match(['get','put'], 'sessions/{id}/duty', 'duty')->whereUuid('id');
+        Route::get('attendance', 'attendance')->middleware('throttle:60,1');
+        Route::put('attendance/{id}', 'attendanceSubmit')->whereUuid('id')->middleware('throttle:30,1');
+        Route::put('attendance/corrections/{id}', 'attendanceReview')->whereUuid('id')->middleware('throttle:30,1');
         Route::get('schedule', 'schedule');
         Route::get('sessions/{id?}', 'sessions')->whereUuid('id');
         Route::match(['get', 'put'], 'sessions/{id}/room', 'room')->whereUuid('id');
