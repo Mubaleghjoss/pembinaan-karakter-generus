@@ -29,6 +29,14 @@ activation_line="$(grep -nF 'ln -sfn "$release_dir" "$APP_ROOT/current.next"' "$
     exit 1
 }
 
+cache_line="$(grep -nF '(umask 0077; php artisan config:cache)' "$script" | cut -d: -f1)"
+acl_line="$(grep -nF 'Unexpected config cache ACL.' "$script" | cut -d: -f1)"
+push_line="$(grep -nF 'php artisan staging:verify-webpush' "$script" | cut -d: -f1)"
+[ "$permission_line" -lt "$cache_line" ] && [ "$cache_line" -lt "$acl_line" ] && \
+    [ "$acl_line" -lt "$push_line" ] && [ "$push_line" -lt "$activation_line" ] || exit 1
+grep -Fq 'chmod 0640 "$config_file"' "$script"
+grep -Fq 'u::rw-,u:www-data:r--,g::---,m::r--,o::---' "$script"
+grep -Fq 'WEBPUSH_BLOCKED=YES' "$script"
 grep -Fq 'current.next' "$script"
 grep -Fq 'smoke_url "$STAGING_URL/up" "200"' "$script"
 grep -Fq 'smoke_url "$STAGING_URL/login" "200 302"' "$script"

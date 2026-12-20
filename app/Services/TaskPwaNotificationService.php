@@ -8,6 +8,7 @@ use App\Models\Siswa;
 use App\Models\SiswaKarakterChecklist;
 use App\Models\User;
 use App\Notifications\TaskBadgeWebPushNotification;
+use App\Support\WebPushGuard;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -65,6 +66,11 @@ class TaskPwaNotificationService
 
     public function notifyPamongAboutSubmission(SiswaKarakterChecklist $checklist): int
     {
+        $blocked = WebPushGuard::blocked();
+        if ($blocked && ! config('fcm.enabled')) {
+            return 0;
+        }
+
         $checklist->loadMissing(['siswa.alumniReviewer.role', 'karakter']);
         $siswa = $checklist->siswa;
 
@@ -99,10 +105,10 @@ class TaskPwaNotificationService
         $sent = 0;
 
         foreach ($recipients as $recipient) {
-            $count = $this->pendingVerificationCount($recipient);
+            $count = $blocked ? 0 : $this->pendingVerificationCount($recipient);
             $deliveryKey = "pkg-verification:{$checklist->id}";
 
-            if (! $this->claimDelivery($recipient, $deliveryKey)) {
+            if (! $blocked && ! $this->claimDelivery($recipient, $deliveryKey)) {
                 continue;
             }
 
@@ -112,13 +118,16 @@ class TaskPwaNotificationService
                 $taskName = $checklist->karakter?->nama ?? 'Tugas PKG';
 
                 $body = "Silakan verifikasi tugas anak Generus {$studentName}: {$taskName}.";
-                Notification::sendNow($recipient, new TaskBadgeWebPushNotification(
-                    "Hai, {$pamongName}",
-                    $body,
-                    '/tugas-pkg/verifikasi?tab=verification',
-                    'pkg-verification',
-                    $count,
-                ));
+                if (! $blocked) {
+                    Notification::sendNow($recipient, new TaskBadgeWebPushNotification(
+                        "Hai, {$pamongName}",
+                        $body,
+                        '/tugas-pkg/verifikasi?tab=verification',
+                        'pkg-verification',
+                        $count,
+                    ));
+                }
+                // Mobile delivery has independent claims and does not count as Web Push.
                 $this->mobileFcm->sendToOwner(
                     $recipient,
                     'task',
@@ -129,10 +138,14 @@ class TaskPwaNotificationService
                     $deliveryKey,
                     ['student_id' => (string) $siswa->id],
                 );
-                $this->markDeliverySent($recipient, $deliveryKey);
-                $sent++;
+                if (! $blocked) {
+                    $this->markDeliverySent($recipient, $deliveryKey);
+                    $sent++;
+                }
             } catch (Throwable $exception) {
-                $this->releaseDelivery($recipient, $deliveryKey);
+                if (! $blocked) {
+                    $this->releaseDelivery($recipient, $deliveryKey);
+                }
                 Log::warning('Web Push verifikasi Tugas PKG gagal.', [
                     'user_id' => $recipient->id,
                     'checklist_id' => $checklist->id,
@@ -146,6 +159,10 @@ class TaskPwaNotificationService
 
     public function notifyStudentsWithPendingTasks(CarbonInterface|string|null $date = null): int
     {
+        if (WebPushGuard::blocked()) {
+            return 0;
+        }
+
         $targetDate = $date instanceof CarbonInterface
             ? $date->toDateString()
             : Carbon::parse($date ?? now())->toDateString();

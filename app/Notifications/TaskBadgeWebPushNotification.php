@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Support\WebPushGuard;
 use Illuminate\Notifications\Notification;
 use NotificationChannels\WebPush\WebPushChannel;
 use NotificationChannels\WebPush\WebPushMessage;
@@ -18,7 +19,7 @@ class TaskBadgeWebPushNotification extends Notification
 
     public function via(object $notifiable): array
     {
-        return [WebPushChannel::class];
+        return WebPushGuard::blocked() ? [] : [WebPushChannel::class];
     }
 
     public function toWebPush(object $notifiable, Notification $notification): WebPushMessage

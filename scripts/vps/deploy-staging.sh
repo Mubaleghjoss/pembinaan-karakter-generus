@@ -88,6 +88,13 @@ ensure_runtime_group_write_access() {
 
     runtime_paths_are_group_writable && return
 
+    # The privileged repair may recurse into other releases. Never run it over
+    # an existing cached config (including the still-active predecessor).
+    for config in "$RELEASES_DIR"/*/bootstrap/cache/config.php; do
+        if [ -e "$config" ] || [ -L "$config" ]; then
+            fail "Broad permission repair refused: cached configuration exists; the release was not activated."
+        fi
+    done
     if [ -x /usr/local/sbin/pkgenerus-staging-admin ]; then
         echo "INFO=Runtime paths need privileged permission repair; invoking pkgenerus-staging-admin fix-permissions." >&2
         if ! sudo -n /usr/local/sbin/pkgenerus-staging-admin fix-permissions; then
@@ -210,10 +217,34 @@ npm run build
 rm -rf node_modules
 
 php artisan optimize:clear
-php artisan config:cache
+# Finish all broad permission changes BEFORE creating credential-bearing files.
+ensure_runtime_group_write_access
+cache_dir="$release_dir/bootstrap/cache"
+config_file="$cache_dir/config.php"
+[ "$(realpath "$cache_dir")" = "$cache_dir" ] && [ -O "$cache_dir" ] || fail 'Unsafe cache directory.'
+[ ! -e "$config_file" ] && [ ! -L "$config_file" ] || fail 'Unexpected config cache before build.'
+default_acl="$(getfacl -cpd "$cache_dir")" || fail 'Cannot check inherited cache ACL.'
+[ -z "$default_acl" ] || fail 'Unexpected default cache ACL.'
+# Only the owner can replace the file. Allow FPM to traverse the directory.
+chmod 0755 "$cache_dir"
+(umask 0077; php artisan config:cache)
+[ -f "$config_file" ] && [ ! -L "$config_file" ] && [ -O "$config_file" ] && \
+    [ "$(stat -c %h "$config_file")" = 1 ] || fail 'Unexpected config cache owner or link.'
+# chmod can clear setgid for an owner outside www-data. Grant exactly one
+# named reader instead of granting the deploy user's group access to secrets.
+if [ "$(stat -c %G "$config_file")" = www-data ]; then
+    chmod 0640 "$config_file"
+    expected_acl=$'user::rw-\ngroup::r--\nother::---'
+else
+    setfacl --set='u::rw-,u:www-data:r--,g::---,m::r--,o::---' "$config_file"
+    expected_acl=$'user::rw-\nuser:www-data:r--\ngroup::---\nmask::r--\nother::---'
+fi
 php artisan route:cache
 php artisan view:cache
-ensure_runtime_group_write_access
+[ "$(stat -c '%a:%U:%h' "$config_file")" = "640:$(id -un):1" ] || fail 'Config cache mode or ownership changed.'
+[ "$(getfacl -cp "$config_file")" = "$expected_acl" ] || fail 'Unexpected config cache ACL.'
+[ "$(php artisan staging:verify-webpush --no-ansi --no-interaction)" = 'WEBPUSH_BLOCKED=YES' ] || fail 'Web Push suppression unverified.'
+echo 'WEBPUSH_BLOCKED=YES'
 
 ln -sfn "$release_dir" "$APP_ROOT/current.next"
 mv -Tf "$APP_ROOT/current.next" "$CURRENT_LINK"

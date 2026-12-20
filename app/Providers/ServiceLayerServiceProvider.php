@@ -18,7 +18,12 @@ use App\Services\PamongQrService;
 use App\Services\PresensiService;
 use App\Services\QrTokenService;
 use App\Services\SiswaService;
+use App\Notifications\BlockedWebPushChannel;
+use App\Support\WebPushGuard;
+use Illuminate\Notifications\Events\NotificationSending;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use NotificationChannels\WebPush\WebPushChannel;
 
 /**
  * Service Provider untuk Service Layer
@@ -33,6 +38,10 @@ class ServiceLayerServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        if (WebPushGuard::blocked()) {
+            $this->app->bind(WebPushChannel::class, BlockedWebPushChannel::class);
+        }
+
         // Bind QrTokenServiceInterface ke QrTokenService
         $this->app->bind(
             QrTokenServiceInterface::class,
@@ -69,6 +78,8 @@ class ServiceLayerServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Event::listen(NotificationSending::class, [WebPushGuard::class, 'cancel']);
+
         foreach (\App\Services\MobileDomainEvents::MODELS as $model) {
             $model::observe(\App\Services\MobileDomainEvents::class);
         }

@@ -8,6 +8,7 @@ use App\Models\TeacherScheduleAssignment;
 use App\Models\TeacherSchedulePeriod;
 use App\Models\User;
 use App\Notifications\TaskBadgeWebPushNotification;
+use App\Support\WebPushGuard;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\QueryException;
@@ -33,6 +34,10 @@ class TeacherSchedulePwaNotificationService
 
     public function notifyPublished(TeacherSchedulePeriod $period): int
     {
+        if (WebPushGuard::blocked()) {
+            return 0;
+        }
+
         $period->load(['sessions.materials', 'sessions.assignments.teacher.user.pushSubscriptions']);
         $sent = 0;
 
@@ -52,6 +57,10 @@ class TeacherSchedulePwaNotificationService
 
     public function notifyDue(CarbonInterface|string|null $date = null): int
     {
+        if (WebPushGuard::blocked()) {
+            return 0;
+        }
+
         $today = $date instanceof CarbonInterface ? Carbon::instance($date) : Carbon::parse($date ?? today());
         $sent = 0;
 

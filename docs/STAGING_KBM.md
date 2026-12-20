@@ -1,5 +1,9 @@
 # KBM activation check — nonproduction staging only
 
+Before migration or activation, rehearse **the exact candidate** separately from the pristine prepared release. Use an isolated dependency install, ephemeral testing credentials and a dedicated local cache/storage, no shared workers or outbound. Verify `APP_ENV=staging` and staging URL separately, run `php artisan config:cache` with private umask, then `php artisan staging:verify-webpush --no-ansi --no-interaction`. Require exit zero and exactly `WEBPUSH_BLOCKED=YES`. This checks the notification, event cancellation and container channel without delivery; blank VAPID alone is not a control. It does not protect the previous release or preloaded workers. Do not proceed if old workers can process outbound jobs. Separately verify FCM, email and other outbound controls.
+
+On the host check availability of getfacl/setfacl and PHP-FPM identity www-data. Permission repair precedes config caching. Require owner-only writes, mode 640 with group www-data or a read-only named www-data ACL and no other readers. No recursive repairs after caching. Repeat the guard and verify PHP-FPM access after activation. Do not send test pushes.
+
 Preparation does not activate or probe. After activation, before pruning, anonymous GETs to sessions, schedule and reports must each return 401. A pass checks routing/authentication only, not worker identity or authenticated functionality. A failed KBM check exits nonzero via explicit `fail`, not the existing `ERR` rollback trap: the new current link stays active, the predecessor is preserved and promotion is blocked. No reload is issued.
 
 1. Pause promotion. Compare the recorded SHA and previous path with `readlink -f /var/www/pkgenerus-staging/current`. In that release inspect `php artisan route:list --path=api/v1/kbm` for the GET routes and middleware. Confirm the staging vhost, document root, proxy cache and PHP pool point to that release.
