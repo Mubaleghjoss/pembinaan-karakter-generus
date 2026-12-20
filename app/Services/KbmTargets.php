@@ -180,6 +180,9 @@ final class KbmTargets
     {
         $rows = [];
         foreach (self::DEFAULTS as $pos => $_) {
+            if (!isset($minutes[$pos])) {
+                continue;
+            }
             $review = $grades;
             foreach ($targets as $target) {
                 if (($target['pos'] ?? null) === $pos) {

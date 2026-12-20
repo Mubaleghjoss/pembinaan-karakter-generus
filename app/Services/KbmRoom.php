@@ -12,7 +12,7 @@ use Illuminate\Validation\ValidationException;
 
 final class KbmRoom
 {
-    private function roster(Request $request, string $role, array $grades, int $actorId)
+    public function roster(Request $request, string $role, array $grades, int $actorId)
     {
         $query = Siswa::active()->whereIn('school_grade', $grades);
         if ($role === 'teacher') {
@@ -35,7 +35,7 @@ final class KbmRoom
 
     private function grades(TeacherScheduleSession $row, array $grades): array
     {
-        return array_values(array_filter($grades, fn ($g) => str_starts_with($g, $row->rombel.'_')));
+        return array_values(array_intersect($grades, KbmGroups::grades($row->rombel)));
     }
 
     public function save(Request $request, TeacherScheduleSession $row): array
@@ -60,6 +60,7 @@ final class KbmRoom
         $actor = $request->user()->id;
         $base = ['lesson_id' => $row->uuid, 'guru_id' => $actor, 'created_at' => now(), 'updated_at' => now()];
         if ($action === 'delivery') {
+            abort_unless(isset(json_decode($row->minutes, true)[$input['pos']]), 404);
             $values = array_intersect_key($input, array_flip(['grade', 'pos', 'percent']));
             foreach (['notes', 'handover'] as $field) {
                 $values[$field] = isset($input[$field]) ? Crypt::encryptString($input[$field]) : null;
@@ -107,13 +108,22 @@ final class KbmRoom
         $staff = in_array($role, ['guru', 'admin'], true);
         $previous = [];
         if ($staff) {
-            $previousId = DB::table('kbm_lessons as l')->join('teacher_schedule_sessions as s', 'l.session_id', '=', 's.id')
+            $prior = DB::table('kbm_lessons as l')->join('teacher_schedule_sessions as s', 'l.session_id', '=', 's.id')
                 ->join('teacher_schedule_periods as p', 's.period_id', '=', 'p.id')->where('p.status', 'published')
-                ->where('s.status', 'scheduled')->where('s.rombel', $row->rombel)->where('s.session_date', '<', $date)
-                ->orderByDesc('s.session_date')->value('l.id');
-            if ($previousId) {
-                $previous = DB::table('kbm_deliveries')->where('lesson_id', $previousId)->whereIn('grade', $grades)
-                    ->whereNotNull('handover')->get()->map(fn ($d) => ['grade' => $d->grade, 'pos' => $d->pos,
+                ->where('s.status', 'scheduled')->whereDate('s.session_date', '<', $date)
+                ->orderByDesc('s.session_date')->get(['l.id','l.minutes','s.rombel']);
+            $sources = [];
+            foreach ($prior as $lesson) {
+                foreach (array_intersect($grades, KbmGroups::grades($lesson->rombel)) as $grade) {
+                    foreach (array_intersect_key($minutes, json_decode($lesson->minutes ?? '{}', true)) as $pos => $_) {
+                        $sources[$grade.':'.$pos] ??= $lesson->id;
+                    }
+                }
+            }
+            if ($sources) {
+                $previous = DB::table('kbm_deliveries')->whereIn('lesson_id', array_unique(array_values($sources)))->whereIn('grade', $grades)
+                    ->whereNotNull('handover')->get()->filter(fn ($d) => ($sources[$d->grade.':'.$d->pos] ?? null) === $d->lesson_id)
+                    ->values()->map(fn ($d) => ['grade' => $d->grade, 'pos' => $d->pos,
                         'handover' => Crypt::decryptString($d->handover)])->all();
             }
         }
@@ -133,7 +143,7 @@ final class KbmRoom
                 }
             }
         }
-        $sessions = TeacherScheduleSession::where('rombel', $row->rombel)->where('status', 'scheduled')
+        $sessions = TeacherScheduleSession::where('status', 'scheduled')
             ->where('session_date', '>=', '2027-01-01')->whereDate('session_date', '<=', $date)
             ->whereHas('period', fn ($q) => $q->where('status', 'published'));
         if ($role === 'guru') {
@@ -162,7 +172,7 @@ final class KbmRoom
         }
         return compact('positions', 'deliveries', 'students') + ['targets' => $targets->values()->all(),
             'can_write' => $role === 'guru' && $this->started($row),
-            'metrics' => ['planned_grade_minutes' => 90 * count($grades), 'reported_grade_minutes' => $reported,
+            'metrics' => ['planned_grade_minutes' => array_sum($minutes) * count($grades), 'reported_grade_minutes' => $reported,
                 'delivered_grade_minutes' => $delivered, 'possible' => $possible, 'assessed' => $assessed,
                 'coverage' => $possible ? $assessed / $possible : null, 'mastery_mean' => $assessed ? $points / $assessed : null],
         ] + ($staff ? ['previous' => $previous] : []);

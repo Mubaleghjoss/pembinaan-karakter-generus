@@ -95,29 +95,70 @@ final class KbmPlanner
         }
         $calendar = $this->targets->calendar($settings, $days);
         $units = $this->targets->distribute($settings, $calendar, $gaps);
-        $sessions = [];
+        $rules = KbmGroups::rules($settings, $calendar);
+        $pins = $settings['pins'] ?? [];
+        $sessions = $blocks = $immutable = $reserved = [];
+        foreach ($pins as $slot => $teacherKey) {
+            $month = substr($slot, 0, 7);
+            $reserved[$month][$teacherKey] = ($reserved[$month][$teacherKey] ?? 0) + 1;
+        }
         foreach ($days as $index => $day) {
             $date = $day->toDateString();
-            $month = $day->format('Y-m');
             $night = strtolower($day->englishDayOfWeek);
+            $cursor = $day->setTimeFromTimeString($start);
+            $fixed = $periods->has($day->format('Y-m')) || $cursor <= now('Asia/Jakarta');
+            if ($fixed) {
+                $immutable[$date] = true;
+            }
+            foreach (KbmGroups::blocks($rules, $date, $night, $calendar[$date]) as [$groups, $minutes]) {
+                $time = $cursor->format('H:i:s');
+                $cursor = $cursor->addMinutes(array_sum($minutes));
+                $blocks[] = [$index, $date, $night, $groups, $minutes, $time, $cursor->format('H:i:s')];
+            }
+        }
+        $units = KbmGroups::move($units, $calendar, $settings['moves'] ?? [], $immutable);
+        foreach ($blocks as [$index, $date, $night, $groups, $minutes, $start, $end]) {
+            $month = substr($date, 0, 7);
             $period = $periods->get($month);
             $pool = [];
-            foreach (['smp', 'sma'] as $group) {
-                $pool[$group] = $teachers->filter(fn ($t) => in_array($group, $t->rombels ?? [], true)
+            $parallel = $pinned = [];
+            foreach ($groups as $group) {
+                $levels = array_unique(array_map(fn ($g) => substr($g, 0, 3), KbmGroups::grades($group)));
+                $pinKey = $date.'@'.substr($start, 0, 5).'@'.$group;
+                $pin = $pins[$pinKey] ?? null;
+                unset($pins[$pinKey]);
+                if ($pin && isset($immutable[$date])) {
+                    throw ValidationException::withMessages(['pins' => 'Jadwal tetap tidak dapat diganti.']);
+                }
+                if ($pin) {
+                    $pinned[$group] = $pin;
+                }
+                $pool[$group] = $teachers->filter(fn ($t) => !array_diff($levels, $t->rombels ?? [])
+                    && (!$pin || KbmGroups::teacherKey($t->id) === $pin)
                     && in_array($night, $t->available_nights ?? [], true));
                 if (! $period) {
                     $pool[$group] = $pool[$group]->reject(fn ($t) => isset($busy[$date][$t->id])
-                        || ($t->monthly_limit && ($load[$month][$t->id] ?? 0) >= $t->monthly_limit))
+                        || ($t->monthly_limit && ($load[$month][$t->id] ?? 0)
+                            + ($pin ? 0 : ($reserved[$month][KbmGroups::teacherKey($t->id)] ?? 0)) >= $t->monthly_limit))
                         ->sortBy(fn ($t) => [$load[$month][$t->id] ?? 0, $t->night_priorities[$night] ?? 9,
                             $t->participation_role === TeacherProfile::ROLE_AS_NEEDED, count($t->rombels), $t->id]);
                 }
             }
             if (! $period) {
-                uasort($pool, fn ($a, $b) => $a->count() <=> $b->count());
+                uksort($pool, fn ($a, $b) => [!isset($pinned[$a]), $pool[$a]->count()] <=> [!isset($pinned[$b]), $pool[$b]->count()]);
             }
             foreach ($pool as $group => $choices) {
-                $slot = "$date $group";
-                $conflicts = $classes[$date][$group] ?? [];
+                if (isset($pinned[$group])) {
+                    $reserved[$month][$pinned[$group]]--;
+                }
+                $slot = "$date $group".(count($minutes) === 1 ? ' '.array_key_first($minutes) : '');
+                $grades = KbmGroups::grades($group);
+                $conflicts = [];
+                foreach ($classes[$date] ?? [] as $other => $ids) {
+                    if (array_intersect($grades, KbmGroups::grades($other))) {
+                        array_push($conflicts, ...$ids);
+                    }
+                }
                 $teacher = $session = $main = null;
                 if ($period) {
                     // Existing periods are immutable, including empty or unrelated drafts.
@@ -144,15 +185,25 @@ final class KbmPlanner
                         $gaps[] = "$slot: $reason";
                         $teacher = null;
                     }
+                } elseif (isset($immutable[$date]) && (!empty($settings['groups']) || !empty($settings['moves']) || !empty($settings['pins']))) {
+                    $gaps[] = "$slot: waktu sudah dimulai";
                 } elseif ($conflicts) {
                     $gaps[] = "$slot: bentrok dengan sesi periode lain";
                 } else {
-                    $teacher = $choices->first(fn ($t) => ! isset($busy[$date][$t->id]));
+                    $teacher = $choices->first(fn ($t) => !isset($parallel[$t->id]));
                     if ($teacher) {
-                        $busy[$date][$teacher->id][] = 'KBM';
+                        $parallel[$teacher->id] = true;
                         $load[$month][$teacher->id] = ($load[$month][$teacher->id] ?? 0) + 1;
                     } else {
                         $gaps[] = "$slot: guru";
+                    }
+                }
+                $targets = [];
+                foreach (['smp', 'sma'] as $level) {
+                    foreach ($units[$level][$index] ?? [] as $unit) {
+                        if (in_array($unit['grade'], $grades, true) && isset($minutes[$unit['pos'] ?? 'other'])) {
+                            $targets[] = $unit;
+                        }
                     }
                 }
                 $sessions[] = [
@@ -160,10 +211,12 @@ final class KbmPlanner
                     'start_time' => substr($start, 0, 5), 'end_time' => substr($end, 0, 5),
                     'teacher' => $teacher?->publicDisplayName(), 'profile' => $teacher?->id,
                     'existing' => $session ? [$session->id, $session->period_id, $main?->id] : null,
-                    'minutes' => $calendar[$date],
-                    'targets' => $units[$group][$index] ?? [],
+                    'minutes' => $minutes, 'targets' => $targets,
                 ];
             }
+        }
+        if ($pins) {
+            throw ValidationException::withMessages(['pins' => 'Slot guru terkunci tidak ditemukan.']);
         }
         return compact('sessions', 'gaps');
     }

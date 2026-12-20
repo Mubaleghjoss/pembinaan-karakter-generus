@@ -2,6 +2,28 @@
 
 JSON with Accept: application/json, Content-Type: application/json, Authorization: Bearer <token> except login. No cookies. Use existing POST /login {"username":"...","password":"..."} (username, email, or for Guru exact 10–15 digit phone, ambiguous matches rejected), response {"user":{"id":1,"username":"...","email":"...","role":"guru","permissions":[],"must_change_password":false},"token":"...","expires_at":"..."}. GET /me returns user. Guru only: if must_change_password=true allow only password change and logout plus me; POST /change-password {"current_password":"...","new_password":"...","new_password_confirmation":"..."} different, min 8, portal defaults. Success 200 message, clear local token, sign in again (all tokens revoked). POST /logout. POST /refresh only after password change requirement cleared, returns token and expires_at. Guru must have linked active profile; no device tokens, chat, web bridge, dashboard or other staff calls. Staff roles admin, teacher (Pamong with RPP journals view + active binaan), guru. Existing /siswa/login token for active student only, not ortu. Do not infer access from profile IDs or display roles.
 
+## P1 dynamic rooms and immutable draft revisions (Flutter)
+
+This extension takes precedence over the legacy two-room examples below. No new migration. Use existing admin POST `/kbm/drafts` and GET `/kbm/drafts/{id}`. In Blade enter one scope and one partition separated by whitespace per line in **Rombel per hari atau pos**; save each new review URL.
+
+```json
+{"semester":2,"start_time":"19:30","groups":{"default":"7+8+9,10+11+12","monday":"7,8,9,10,11,12","tuesday:hadits":"7+8,9,10+11,12","2027-01-05:other":"7+8+9+10+11+12"}}
+```
+
+`groups` is optional; omitted means legacy SMP/SMA. Each rule is a complete partition of 7–12 exactly once (comma separates rooms, plus joins grades; no spaces in values). Keys unique. First match wins: included date:pos, date, weekday:pos, weekday, default:pos, default. Weekdays monday/tuesday/friday, pos quran/hadits/other. Same minute map across parallel rooms; default or date override always totals 90. New months only for changed room layouts. Existing months require exact legacy matches as below. Exclude already started dates in new months for dynamic/manual plans.
+
+**Do not hardcode two rooms, three positions per row, or 90 minutes per row.** When partitions match all evening each group gets one 90-minute session. When they differ, all three positions become consecutive sessions in quran → hadits → other order; each row has one position with actual start/end and minutes. E.g. `{"rombel":"k7-8","grades":["smp_7","smp_8"],"start_time":"20:00","end_time":"20:30","positions":[{"pos":"hadits","minutes":30,"review_grades":[]}]}`. `rombel` is a label (`smp`, `sma`, or `k` plus ascending grade numbers joined by hyphens), not an authorization key. Use `grades` (private: exact intersection with current scope; shared: public group composition only). Legacy clients must be checked before enabling dynamic publication. Key by session UUID after publication, not date/rombel. Each block has its own journal, room, delivery, assessment and start/end gates; presence stays one per learner per date across all blocks. Only submit positions actually returned. Planned grade-minutes = sum of returned position minutes × visible grades. Never sum parallel rooms as elapsed time. History follows visible learner/target across changing groups. Staff handover follows preceding linked date for each visible grade/pos only.
+
+**Draft operations** (admin only). POST `/kbm/drafts` with just `{"from_draft":"<draft UUID>"}` to regenerate with original settings and all overrides. Optionally add either or both edits below. Do not echo the preview or supply new settings with `from_draft`. Every success creates a NEW UUID; old drafts remain independently publishable subject to normal checks, so confirm the latest reviewed UUID only. No in-place edits, no published source. For changed semester, partitions, time, exclusions or catalog selections start a fresh plan instead (no automatic lock transfer).
+
+```json
+{"from_draft":"<draft UUID>","pin":{"slot":"2027-01-04@19:30@k7","teacher":"<teachers[].key>"},"move":{"piece":"<targets[].piece>","date":"2027-01-05"}}
+```
+
+- Preview `sessions[]` adds `editable`, `slot`, `teacher_key` (nullable), `grades`. Copy slot verbatim. Admin `teachers[]` contains `key`, public `name`, `levels`, `nights`, monthly `limit` (profile fields may be null); candidates, **not** guaranteed available. Pin current key to lock or choose another to replace. `teacher:null` releases. Cross-level groups require both levels. Pins reserve monthly capacity before automatic selection; an infeasible pin blocks publication, never silently falls back. Existing monthly limits count assignments (even short blocks), not hours. Conservative whole-evening external conflict checks. No headcount/venue capacity model, competency solver, or automatic room merging.
+- Mapped preview targets have opaque `piece` identifying an original dated portion, distinct from competency `key`. Move to another included date, preserving grade, pos, part and fraction; same date locks. `date:null` releases to auto allocation. Locked targets show `locked_from` (original date). Multiple portions may land on one date; review pacing manually. No cross-grade/pos transfer, resizing or automatic workload redistribution. Optional `pins` and `moves` maps echo active overrides keyed by slot/piece (empty may serialize as `[]`).
+- 422 for stale portions/slots, excluded dates, invalid groups or fixed dates; 409 published parent or stale publication. No manual changes in existing TeacherPlanning months or after evening start. Rebuild on publish; new gaps block. Legacy TeacherPlanning assign/swap reject linked sessions. Confirmation/decline workflows unchanged. No new shared write rights. Existing drafts without these fields retain legacy partitions; regenerate older pre-three-pos drafts before editing.
+
 ## All four roles
 
 ### Three-pos contract (Flutter and web clients, same bearer API)
@@ -93,3 +115,27 @@ POST /kbm/drafts/{id}/publish {"confirm":true} after review → 200 {"data":{"id
 - Preview saves only a draft. Confirm rebuilds and checks session, period, assignment and profile identity, desired times and distributed units. Regenerate older snapshots after upgrading. For matching sessions only `kbm_lessons` links are inserted with frozen targets; no copied session or TeacherPlanning notification. One publication per term, no subsequent fill-in of excluded slots. The KBM schema must exist even for pre-plan reads. Legacy changes after publication are not synchronized with frozen units. Coordinate other writers; the SQLite tests don't simulate MySQL locking or concurrent web edits.
 
 Errors: login 401/403/423/429 error string; protected 401 missing/revoked/expired, 403 unauthorized, 404 unknown or out of scope, 409 premature/stale/conflict/gaps (message), 422 {"success":false,"error":"Validation failed","errors":{"start_time":["..."]}}, 429 throttle. On 401 clear credentials and local cached personal data. Never cache journals across accounts.
+
+## P1/P2 reports and follow-up — Flutter contract
+
+`GET /api/v1/kbm/reports?period=month&date=2027-01-04` with existing Bearer token and Accept: application/json. Required `period=day|week|month|semester|year`, `date=YYYY-MM-DD` in 2027 (WIB, inclusive bounds, Monday–Sunday clipped to 2027, Jan–Jun semester 2 / Jul–Dec semester 1). Optional `grade` exact grade code; `student` opaque lowercase 64 hex from `students[].student` or room (also narrows teaching and duties to that grade). Omit both for all visible. No role or child ID parameter. For single learner drill-down repeat same filters plus `student`. No paging. Optional `format=pdf|xlsx` instead returns 200 binary attachment kbm.pdf (application/pdf) or kbm.xlsx (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet); use byte response, check HTTP status before saving, protect private downloads. Errors as above, including 404 for valid but unavailable student/grade in selected period, 422 invalid filters, 429 throttle (30/minute). Never cache across sign-out or account changes.
+
+200 JSON shape (notation: `+` means merge fields at same object level, `?` nullable, `[]` list, `num` int or double, Date is YYYY-MM-DD; fields always present):
+
+```text
+{role: admin|guru|teacher|siswa|ortu, data: {
+ from:Date, to:Date, as_of:Date, unmapped:int,
+ metrics:Teaching + Scores,
+ grades:({grade:string} + Teaching + Scores)[],
+ groups:({group:string,grade:string,pos:quran|hadits|other} + Teaching)[],
+ duties:{teacher:string,name:string?,minutes:num,hours:num}[],
+ students:({student:string,name:string,grade:string} + Scores)[],
+ details:{target:string,title:string,pos:quran|hadits|other,first:Date,last:Date,rating:int?,rated:Date?,action:rotation|remedial|murojaah,due:Date,overdue:bool}[]
+}}
+Teaching = {planned_grade_minutes:num,reported_grade_minutes:num,delivered_grade_minutes:num?}
+Scores = {possible:int,assessed:int,unassessed:int,coverage:num?,mastery_mean:num?,rotation:int,remedial:int,murojaah:int,overdue:int}
+```
+
+Same private scope as sessions, plus **report only** for active linked child via existing `/api/v1/ortu/login` ortu token. No parent room, journal, schedule or write access. Pamong current active binaan and permission only, siswa self, Guru non-declined assignments only, admin all. No notes or attendance inference. Empty scope returns empty lists and zero counts. `duties` only admin (all) and Guru (own); scheduled union of non-declined intervals per opaque teacher including backups and unlinked visible slots, hours rounded to 2 places, not proof of attendance. `unmapped` counts visible slots without position minutes; excluded from teaching and scores. Teaching includes future plans, group is dynamic rombel label (not permission), sum only visible grade/position minutes. Reported includes explicit zero, delivered is weighted by percent, null when no reports. No extrapolation to specific units.
+
+Scores count distinct current student/competency pairs on mapped **ended** lessons within selection, not parts or appearances. Latest visible assessment in schedule order then append ID; null clear removes score, no event leaves previous intact. Coverage = assessed/possible (0–1), mean only assessed (1–5); null for empty denominator. `details` only when exactly one student returned; first/last scheduled ended dates, rated = session date of last event including clear. Read-only suggestions, not official thresholds or notifications: null → rotation in 7 days from first or clear, 1–2 → remedial in 7 days, 3–5 → murojaah in 14 days from rated. Counts include all rotation/remedial and only due murojaah. Overdue overlaps actions when due < as_of (earlier of today WIB and period end). Historical periods use current revisions, not immutable snapshots. Choose year for cumulative visible follow-up; shorter periods do not carry earlier evidence. Browser paths `/kbm/rekap`, `/guru/kbm/rekap`, `/siswa/kbm/rekap`, `/ortu/kbm/rekap` default to month. No new migration.

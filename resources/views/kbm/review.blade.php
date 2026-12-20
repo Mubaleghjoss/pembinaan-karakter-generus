@@ -2,6 +2,35 @@
     <h2 class="font-bold">2. Pratinjau semester {{ $plan['semester'] }} · {{ $plan['status'] === 'published' ? 'Terbit' : 'Draf' }}</h2>
     <p>Simpan alamat halaman ini untuk membuka kembali. Buat draf baru untuk mengubah jadwal.</p>
     <p>Libur: {{ implode(', ', $plan['excluded_dates']) ?: 'Tidak ada' }}</p>
+    @foreach($plan['groups'] ?? [] as $scope => $groups)
+        <p>{{ $scope }}: {{ $groups }}</p>
+    @endforeach
+    @if($plan['status'] === 'draft')
+        <form method="post" action="{{ route('staff.kbm.draft') }}">
+            @csrf
+            <input type="hidden" name="from_draft" value="{{ $plan['id'] }}">
+            <button class="btn-secondary">Susun ulang dengan kunci tersimpan</button>
+        </form>
+        @if($slots)
+            <details>
+                <summary class="cursor-pointer">Ganti atau kunci guru pada draf baru</summary>
+                <form class="space-y-2" method="post" action="{{ route('staff.kbm.draft') }}">
+                    @csrf
+                    <input type="hidden" name="from_draft" value="{{ $plan['id'] }}">
+                    <label>Jadwal<select class="pkg-field" name="pin[slot]" required>
+                        @foreach($slots as $slot)<option>{{ $slot }}</option>@endforeach
+                    </select></label>
+                    <label>Guru<select class="pkg-field" name="pin[teacher]">
+                        <option value="">Lepas kunci dan pilih otomatis</option>
+                        @foreach($plan['teachers'] as $teacher)
+                            <option value="{{ $teacher['key'] }}">{{ $teacher['name'] }} ({{ substr($teacher['key'],0,6) }}) · {{ implode(', ', $teacher['levels'] ?? []) }} · {{ implode(', ', $teacher['nights'] ?? []) }} · batas {{ $teacher['limit'] ?: 'bebas' }}</option>
+                        @endforeach
+                    </select></label>
+                    <button class="btn-secondary">Periksa penggantian</button>
+                </form>
+            </details>
+        @endif
+    @endif
     @foreach($plan['gaps'] as $gap)
         <p class="text-red-700 dark:text-red-300">{{ $gap }}</p>
     @endforeach

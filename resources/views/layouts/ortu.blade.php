@@ -110,6 +110,7 @@ x-effect="localStorage.setItem('ortuSidebarCollapsed', sidebarCollapsed); docume
                 [
                     'label' => 'Aktivitas Generus',
                     'items' => [
+                        ['label' => 'Rekap KBM', 'icon' => 'book', 'url' => route('ortu.kbm.report'), 'active' => request()->routeIs('ortu.kbm.report')],
                         ['label' => 'Kehadiran PKG', 'icon' => 'attendance', 'url' => route('ortu.kehadiran'), 'active' => request()->routeIs('ortu.kehadiran')],
                         ['label' => "Bacaan Al-Qur'an", 'icon' => 'book', 'url' => route('ortu.quran.index'), 'active' => request()->routeIs('ortu.quran.*')],
                         ['label' => '29 Karakter Luhur', 'icon' => 'book', 'url' => route('public.karakter.index'), 'active' => false],
@@ -215,6 +216,7 @@ x-effect="localStorage.setItem('ortuSidebarCollapsed', sidebarCollapsed); docume
                         <span class="nav-text">29 Karakter</span>
                     </a>
 
+                    <a href="{{ route('ortu.kbm.report') }}" class="nav-item flex px-3 py-2.5 text-sm font-medium">Rekap KBM</a>
                     <!-- Kehadiran PKG -->
                     <a href="{{ route('ortu.kehadiran') }}" class="nav-item @if(request()->routeIs('ortu.kehadiran')) bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 @else text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2.5 text-sm font-medium rounded-lg transition-colors">
                         <svg class="nav-icon w-5 h-5 mr-3 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>

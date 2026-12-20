@@ -16,6 +16,15 @@ class PwaFrontendConfigTest extends TestCase
         $this->assertStringContainsString('openWindow', $worker);
     }
 
+    public function test_kbm_fetches_bypass_offline_cache_for_all_portals(): void
+    {
+        $worker = file_get_contents(dirname(__DIR__, 2).'/public/sw.js');
+        $guard = "if (requestUrl.pathname.split('/').includes('kbm'))";
+        $this->assertStringContainsString($guard, $worker);
+        $this->assertLessThan(strpos($worker, 'cache.put('), strpos($worker, $guard));
+        $this->assertStringContainsString($guard." {\n        event.respondWith(fetch(event.request, { cache: 'no-store' }));\n        return;", str_replace("\r\n", "\n", $worker));
+    }
+
     public function test_auth_layout_prioritizes_compact_mobile_login(): void
     {
         $layout = file_get_contents(dirname(__DIR__, 2).'/resources/views/layouts/auth.blade.php');

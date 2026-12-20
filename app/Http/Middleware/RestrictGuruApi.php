@@ -25,6 +25,7 @@ final class RestrictGuruApi
                         $allowed[] = AuthController::class.'@refresh';
                         $allowed[] = KbmController::class.'@sessions';
                         $allowed[] = KbmController::class.'@schedule';
+                        $allowed[] = KbmController::class.'@reports';
                         $allowed[] = KbmController::class.'@room';
                         $allowed[] = KbmController::class.'@journal';
                     }

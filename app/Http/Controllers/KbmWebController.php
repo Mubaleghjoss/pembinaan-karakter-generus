@@ -36,12 +36,18 @@ final class KbmWebController extends KbmController
 
     protected function actor(Request $request): User|Siswa
     {
-        $guard = $request->routeIs('siswa.kbm.*') ? 'siswa' : 'web';
+        $guard = $request->routeIs('ortu.kbm.report') ? 'ortu' : ($request->routeIs('siswa.kbm.*') ? 'siswa' : 'web');
         return auth($guard)->user();
     }
 
     protected function role(Request $request): string
     {
+        if ($request->routeIs('ortu.kbm.report')) {
+            abort_if(auth('web')->check() || auth('siswa')->check(), 403);
+            $child = $this->actor($request);
+            abort_unless($child instanceof Siswa && $child->isActive() && $child->canLogin(), 403);
+            return 'ortu';
+        }
         $student = $request->routeIs('siswa.kbm.*');
         abort_if(auth('ortu')->check() || auth($student ? 'web' : 'siswa')->check(), 403, 'Keluar dari portal lain terlebih dahulu.');
         $actor = $this->actor($request);
@@ -56,12 +62,29 @@ final class KbmWebController extends KbmController
     private function page(Request $request, string $section, array $data, int $status = 200)
     {
         $role = $this->role($request);
-        $portal = in_array($role, ['guru', 'siswa'], true) ? $role : 'staff';
+        $portal = in_array($role, ['guru', 'siswa', 'ortu'], true) ? $role : 'staff';
         return response()->view('kbm.page', $data + compact('role', 'section') + [
             'layout' => 'layouts.'.($portal === 'staff' ? 'app' : $portal),
             'base' => $portal.'.kbm.', 'today' => now('Asia/Jakarta')->toDateString(),
             'labels' => ['quran' => 'Al-Qur’an', 'hadits' => 'Hadits', 'other' => 'Materi lain'],
         ], $status);
+    }
+
+    protected function reportRole(Request $request): string
+    {
+        return $this->role($request);
+    }
+
+    public function recap(Request $request, \App\Services\KbmReport $service)
+    {
+        $request->mergeIfMissing(['period'=>'month','date'=>max('2027-01-01', min('2027-12-31', now('Asia/Jakarta')->toDateString()))]);
+        $result = parent::reports($request, $service);
+        if ($request->has('format')) {
+            return $result;
+        }
+        $data = $result->getData(true)['data'];
+        return $this->page($request, 'recap', ['report'=>$data, 'filters'=>$request->only('date','period','student','grade'),
+            'tables'=>\App\Services\KbmReportExport::tables($data)]);
     }
 
     public function index(Request $request)
@@ -132,9 +155,22 @@ final class KbmWebController extends KbmController
     {
         abort_unless($this->role($request) === 'admin', 403);
         $form = $this->form($request);
-        $form->validate(['holidays' => 'nullable|string|max:4000', 'changes' => 'nullable|string|max:6000',
+        if ($form->has('from_draft')) {
+            $plan = $this->generate($form, $planner)['data'];
+            return to_route('staff.kbm.review', $plan['id']);
+        }
+        $form->validate(['group_lines' => 'nullable|string|max:16000', 'holidays' => 'nullable|string|max:4000', 'changes' => 'nullable|string|max:6000',
             'minutes' => 'required|array', 'material_pos' => 'sometimes|array']);
         $lines = fn ($key) => preg_split('/\R/', trim((string) $form->input($key)), -1, PREG_SPLIT_NO_EMPTY);
+        $groups = [];
+        foreach ($lines('group_lines') as $line) {
+            $parts = preg_split('/\s+/', trim($line));
+            if (count($parts) !== 2 || isset($groups[$parts[0]])) {
+                throw ValidationException::withMessages(['groups' => 'Gunakan satu aturan per cakupan, misalnya default 7+8,9,10+11+12']);
+            }
+            $groups[$parts[0]] = $parts[1];
+        }
+        $form->merge(compact('groups'));
         $overrides = [];
         foreach ($lines('changes') as $line) {
             $parts = preg_split('/\s+/', trim($line));
@@ -151,7 +187,14 @@ final class KbmWebController extends KbmController
 
     public function review(Request $request, string $id)
     {
-        return $this->page($request, 'review', ['plan' => $this->preview($request, $id)['data']]);
+        $plan = $this->preview($request, $id)['data'];
+        $slots = [];
+        foreach ($plan['sessions'] as $session) {
+            if ($session['editable']) {
+                $slots[] = $session['slot'];
+            }
+        }
+        return $this->page($request, 'review', compact('plan', 'slots'));
     }
 
     public function release(Request $request, string $id, KbmPlanner $planner)

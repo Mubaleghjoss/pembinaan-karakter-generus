@@ -1,0 +1,181 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Siswa;
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+
+final class KbmReport
+{
+    private const EMPTY = ['planned_grade_minutes'=>0, 'reported_grade_minutes'=>0, 'delivered_grade_minutes'=>null];
+
+    private function bounds(string $period, string $date): array
+    {
+        $d = CarbonImmutable::parse($date, 'Asia/Jakarta');
+        [$start, $end] = match ($period) {
+            'day' => [$d, $d],
+            'week' => [$d->startOfWeek(1), $d->endOfWeek(0)],
+            'month' => [$d->startOfMonth(), $d->endOfMonth()],
+            'semester' => $d->month <= 6 ? [$d->startOfYear(), $d->month(6)->endOfMonth()] : [$d->month(7)->startOfMonth(), $d->endOfYear()],
+            'year' => [$d->startOfYear(), $d->endOfYear()],
+        };
+        return [max('2027-01-01', $start->toDateString()), min('2027-12-31', $end->toDateString())];
+    }
+
+    public function build(Request $request, array $input, Collection $rows, array $grades, string $role, User|Siswa $actor): array
+    {
+        [$from, $to] = $this->bounds($input['period'], $input['date']);
+        $rows = $rows->filter(fn ($r) => $r->session_date->toDateString() >= $from && $r->session_date->toDateString() <= $to);
+        $grades = array_values(array_intersect($grades, $rows->flatMap(fn ($r) => KbmGroups::grades($r->rombel))->all()));
+        if (isset($input['grade'])) {
+            abort_unless(in_array($input['grade'], $grades, true), 404);
+            $grades = [$input['grade']];
+        }
+        $roster = app(KbmRoom::class)->roster($request, $role, $grades, $actor->id);
+        if (isset($input['student'])) {
+            // Eloquent only() looks up primary keys and discards the opaque roster keys.
+            $roster = $roster->toBase()->only($input['student']);
+            abort_if($roster->isEmpty(), 404);
+            $grades = [$roster->first()->school_grade];
+        }
+        $rows = $rows->filter(fn ($r) => array_intersect($grades, KbmGroups::grades($r->rombel)));
+        $duties = in_array($role, ['admin','guru'], true) ? $this->duties($rows, $role === 'guru' ? $actor->teacherProfile->id : null) : [];
+        $now = now('Asia/Jakarta');
+        $asOf = min($to, $now->toDateString());
+        $groups = $byGrade = $targets = $ratings = [];
+        $total = self::EMPTY;
+        $unmapped = 0;
+        $ids = $roster->pluck('id')->all();
+        // Consume sessions in schedule order, then revisions by append ID (including clears).
+        foreach ($rows->chunk(300) as $batch) {
+            $lessons = $batch->pluck('uuid');
+            $delivery = DB::table('kbm_deliveries')->whereIn('lesson_id', $lessons)->whereIn('grade', $grades)
+                ->get(['lesson_id','grade','pos','percent'])->keyBy(fn ($d) => "$d->lesson_id:$d->grade:$d->pos");
+            $scores = DB::table('kbm_assessments')->whereIn('lesson_id', $lessons)->whereIntegerInRaw('siswa_id', $ids)
+                ->orderBy('id')->get(['lesson_id','siswa_id','target','rating'])->groupBy('lesson_id');
+            foreach ($batch as $r) {
+                $minutes = json_decode($r->minutes ?? 'null', true);
+                if (!$minutes) {
+                    $unmapped++;
+                    continue;
+                }
+                $date = $r->session_date->toDateString();
+                $ended = $date.' '.KbmPlanner::clock($r->end_time) <= $now->format('Y-m-d H:i:s');
+                $visible = array_intersect($grades, KbmGroups::grades($r->rombel));
+                foreach ($visible as $grade) {
+                    foreach ($minutes as $pos => $length) {
+                        $percent = $delivery->get("$r->uuid:$grade:$pos")?->percent;
+                        $group = $r->rombel;
+                        $groups["$group:$grade:$pos"] ??= compact('group','grade','pos') + self::EMPTY;
+                        $byGrade[$grade] ??= ['grade'=>$grade] + self::EMPTY;
+                        $this->add($groups["$group:$grade:$pos"], $length, $percent);
+                        $this->add($byGrade[$grade], $length, $percent);
+                        $this->add($total, $length, $percent);
+                    }
+                }
+                if (!$ended) {
+                    continue;
+                }
+                $mapped = [];
+                foreach (json_decode($r->targets ?? '[]', true) as $t) {
+                    if (!isset($t['key'], $t['pos'], $minutes[$t['pos']]) || !in_array($t['grade'], $visible, true)) {
+                        continue;
+                    }
+                    $key = $t['key'];
+                    $mapped[$key] = $t['grade'];
+                    $targets[$t['grade']][$key] ??= ['target'=>$key,'title'=>$t['title'],'pos'=>$t['pos'],'first'=>$date];
+                    $targets[$t['grade']][$key]['last'] = $date;
+                }
+                foreach ($scores->get($r->uuid, []) as $a) {
+                    if (isset($mapped[$a->target])) {
+                        $ratings[$mapped[$a->target]][$a->siswa_id][$a->target] = [$a->rating, $date];
+                    }
+                }
+            }
+        }
+        $students = $details = $counts = [];
+        foreach ($roster as $student => $s) {
+            $grade = $s->school_grade;
+            $summary = ['possible'=>0,'assessed'=>0,'sum'=>0,'remedial'=>0,'overdue'=>0,'rotation'=>0,'murojaah'=>0];
+            foreach ($targets[$grade] ?? [] as $key => $target) {
+                [$rating, $rated] = $ratings[$grade][$s->id][$key] ?? [null,null];
+                $summary['possible']++;
+                $summary['assessed'] += (int) ($rating !== null);
+                $summary['sum'] += $rating ?? 0;
+                $action = match (true) {
+                    $rating === null => 'rotation',
+                    $rating < 3 => 'remedial',
+                    default => 'murojaah',
+                };
+                $due = CarbonImmutable::parse($rated ?? $target['first'])->addDays($action === 'murojaah' ? 14 : 7)->toDateString();
+                $overdue = $due < $asOf;
+                $summary['overdue'] += (int) $overdue;
+                if ($action !== 'murojaah' || $due <= $asOf) {
+                    $summary[$action]++;
+                }
+                if ($roster->count() === 1) {
+                    $details[] = $target + compact('rating','rated','action','due','overdue');
+                }
+            }
+            $students[] = ['student'=>$student,'name'=>$s->nama,'grade'=>$grade] + $this->metrics($summary);
+            foreach ($summary as $k => $v) {
+                $counts[$grade][$k] = ($counts[$grade][$k] ?? 0) + $v;
+                $counts['all'][$k] = ($counts['all'][$k] ?? 0) + $v;
+            }
+        }
+        foreach ($grades as $g) {
+            $byGrade[$g] = ($byGrade[$g] ?? ['grade'=>$g] + self::EMPTY) + $this->metrics($counts[$g] ?? []);
+        }
+        return compact('from','to','duties','students','details','unmapped') + ['as_of'=>$asOf,'groups'=>array_values($groups),
+            'grades'=>array_values($byGrade), 'metrics'=>$total + $this->metrics($counts['all'] ?? [])];
+    }
+
+    private function add(array &$row, int $minutes, ?int $percent): void
+    {
+        $row['planned_grade_minutes'] += $minutes;
+        if ($percent !== null) {
+            $row['reported_grade_minutes'] += $minutes;
+            $row['delivered_grade_minutes'] += $minutes * $percent / 100;
+        }
+    }
+
+    private function metrics(array $counts): array
+    {
+        $counts += ['possible'=>0,'assessed'=>0,'sum'=>0,'remedial'=>0,'overdue'=>0,'rotation'=>0,'murojaah'=>0];
+        $n = $counts['assessed'];
+        $counts['unassessed'] = $counts['possible'] - $n;
+        $counts['coverage'] = $counts['possible'] ? $n / $counts['possible'] : null;
+        $counts['mastery_mean'] = $n ? $counts['sum'] / $n : null;
+        unset($counts['sum']);
+        return $counts;
+    }
+
+    private function duties(Collection $rows, ?int $only): array
+    {
+        // Ordered intervals: count only the uncovered tail, even across parallel rooms and roles.
+        $result = $until = [];
+        foreach ($rows as $r) {
+            $date = $r->session_date->toDateString();
+            $start = strtotime($date.' '.KbmPlanner::clock($r->start_time).' +0700');
+            $end = strtotime($date.' '.KbmPlanner::clock($r->end_time).' +0700');
+            if (!$start || !$end || $end <= $start) {
+                continue;
+            }
+            foreach ($r->assignments as $assignment) {
+                $id = $assignment->teacher_profile_id;
+                if (!$assignment->teacher || ($only && $id != $only) || $assignment->confirmation_status === 'declined') {
+                    continue;
+                }
+                $result[$id] ??= ['teacher'=>KbmGroups::teacherKey($id),'name'=>$assignment->teacher->publicDisplayName(),'minutes'=>0];
+                $result[$id]['minutes'] += max(0, $end - max($start, $until[$id] ?? 0)) / 60;
+                $until[$id] = max($until[$id] ?? 0, $end);
+                $result[$id]['hours'] = round($result[$id]['minutes'] / 60, 2);
+            }
+        }
+        return array_values($result);
+    }
+}

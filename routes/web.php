@@ -488,6 +488,7 @@ Route::prefix('ortu')->name('ortu.')->group(function () {
     // Protected ortu routes
     Route::middleware('auth.ortu')->group(function () {
         Route::get('/dashboard', [OrtuDashboardController::class, 'index'])->name('dashboard');
+        Route::get('/kbm/rekap', [\App\Http\Controllers\KbmWebController::class, 'recap'])->middleware('throttle:30,1')->name('kbm.report');
         Route::get('/materi', [MateriController::class, 'ortuIndex'])->name('materi.index');
         Route::get('/materi/{materi}', [MateriController::class, 'ortuShow'])->name('materi.show');
 
@@ -1355,6 +1356,7 @@ foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'gur
     Route::prefix(($portal === 'staff' ? '' : $portal.'/').'kbm')
         ->name($portal.'.kbm.')->middleware([...$guards, 'sanitize'])
         ->controller(\App\Http\Controllers\KbmWebController::class)->group(function () use ($portal) {
+            Route::get('rekap', 'recap')->middleware('throttle:30,1')->name('report');
             // Avoid the earlier staff resource route /siswa/{siswa}.
             Route::get($portal === 'siswa' ? 'jadwal' : '/', 'index')->name('index');
             Route::get('sesi/{id}', 'show')->whereUuid('id')->name('show');

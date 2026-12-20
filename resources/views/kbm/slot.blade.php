@@ -1,6 +1,9 @@
 <div class="space-y-2">
     <h3 class="font-bold">{{ $row['date'] }} · {{ strtoupper($row['rombel']) }} · {{ $row['start_time'] }}–{{ $row['end_time'] }}</h3>
     <p>{{ $row['teacher'] ?? 'Guru belum tersedia' }}</p>
+    @if($section === 'review' && isset($plan['pins'][$row['slot']]))
+        <p>Guru dikunci · {{ substr($plan['pins'][$row['slot']],0,6) }}</p>
+    @endif
     @if(!empty($row['positions']))
         <div class="grid grid-cols-3 gap-1 text-sm">
             @foreach($row['positions'] as $position)
@@ -13,7 +16,7 @@
                 </div>
             @endforeach
         </div>
-        <p class="text-xs">3 pos · 90 menit</p>
+        <p class="text-xs">{{ count($row['positions']) === 3 ? '3 pos · 90 menit' : 'Satu pos dari rangkaian 90 menit' }}</p>
     @else
         <p>Belum ada pembagian pos.</p>
     @endif
@@ -26,6 +29,21 @@
                     @isset($unit['portion'])
                         (porsi {{ $unit['portion'][1] - $unit['portion'][0] }}/{{ $unit['portion'][2] }})
                     @endisset
+                    @if($section === 'review' && isset($unit['locked_from']))
+                        <span>Dikunci dari {{ $unit['locked_from'] }}</span>
+                    @endif
+                    @if($section === 'review' && $row['editable'] && isset($unit['piece']))
+                        <details>
+                            <summary class="cursor-pointer">Pindahkan atau kunci porsi</summary>
+                            <form class="space-y-2" method="post" action="{{ route('staff.kbm.draft') }}">
+                                @csrf
+                                <input type="hidden" name="from_draft" value="{{ $plan['id'] }}">
+                                <input type="hidden" name="move[piece]" value="{{ $unit['piece'] }}">
+                                <label>Tanggal belajar (kosong untuk melepas kunci)<input class="pkg-field" type="date" name="move[date]" value="{{ $row['date'] }}"></label>
+                                <button class="btn-secondary">Buat draf perubahan</button>
+                            </form>
+                        </details>
+                    @endif
                 </li>
             @empty
                 <li>Belum ada target materi.</li>

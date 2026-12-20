@@ -40,6 +40,27 @@ class KbmWebTest extends TestCase
         return $user;
     }
 
+    public function test_browser_dynamic_preview_and_regeneration_keep_rules(): void
+    {
+        $this->travelTo(now('Asia/Jakarta')->setDate(2026,12,1));
+        $this->actingAs($this->staff('admin'));
+        $input = ['semester'=>'2','start_time'=>'19:30','minutes'=>KbmTargets::DEFAULTS,
+            'group_lines'=>"default 7+8+9,10+11+12\n2027-01-04:other 7+8+9+10+11+12"];
+        $url = $this->post('/kbm/rencana', $input)->assertRedirect()->headers->get('Location');
+        $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Ganti atau kunci guru')->assertDontSee('Terbitkan jadwal');
+        $next = $this->post('/kbm/rencana', ['from_draft'=>basename($url)])->assertRedirect()->headers->get('Location');
+        $this->assertNotSame($url, $next);
+        $this->get($next)->assertOk()->assertSee('K7-8-9-10-11-12');
+        $this->actingAs($this->staff('guru','smp'))->post('/kbm/rencana', ['from_draft'=>basename($url)])->assertForbidden();
+    }
+
+    public function test_parent_report_is_read_only_and_rejects_ambiguous_guards(): void
+    {
+        $child = Siswa::factory()->create(['school_grade'=>'smp_7','status'=>'active','is_active'=>true]);
+        $this->actingAs($child,'ortu')->get('/ortu/kbm/rekap')->assertOk()->assertSee('Unduh Excel')->assertDontSee('Jadwal saya');
+        $this->actingAs($child,'siswa')->get('/ortu/kbm/rekap?format=pdf')->assertForbidden();
+    }
+
     public function test_portal_guards_and_forced_password(): void
     {
         $this->get('/kbm')->assertRedirect();
@@ -75,6 +96,8 @@ class KbmWebTest extends TestCase
         $this->post($url, ['confirm' => '1'])->assertConflict();
         $lesson = $this->get('/kbm')->assertOk()->viewData('calendar')->firstWhere('rombel', 'smp');
         $path = '/kbm/sesi/'.$lesson['id'];
+        $session = DB::table('kbm_lessons')->where('id', $lesson['id'])->value('session_id');
+        $this->put(route('teacher-planning.sessions.assign', [$session, 'main']), [])->assertConflict();
         $this->actingAs($other)->get('/guru/kbm?kalender=terbit')->assertOk()->assertSee('SMP')->assertDontSee('Buka sesi');
         $this->get('/guru'.$path)->assertNotFound();
         $this->put('/guru'.$path.'/ruang', ['action' => 'delivery'])->assertNotFound();

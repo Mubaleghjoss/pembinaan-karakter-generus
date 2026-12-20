@@ -1,5 +1,5 @@
 // PKG Presensi Service Worker
-const CACHE_NAME = 'pkg-presensi-v17';
+const CACHE_NAME = 'pkg-presensi-v18';
 const urlsToCache = [
     '/',
     '/manifest.json',
@@ -44,6 +44,12 @@ self.addEventListener('fetch', (event) => {
     if (event.request.method !== 'GET') return;
 
     const requestUrl = new URL(event.request.url);
+
+    // KBM reports and exports are private even when fetched outside a navigation.
+    if (requestUrl.pathname.split('/').includes('kbm')) {
+        event.respondWith(fetch(event.request, { cache: 'no-store' }));
+        return;
+    }
 
     // Token sesi tidak boleh disimpan di Cache API karena berubah setelah logout/login.
     if (requestUrl.pathname === '/csrf-token') {

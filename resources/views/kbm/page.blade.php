@@ -5,11 +5,14 @@
     <header class="pkg-page-header">
         <div>
             <h1 class="pkg-page-heading">KBM 2027</h1>
-            <p class="pkg-page-subheading">{{ ['teacher'=>'Pamong', 'guru'=>'Guru', 'siswa'=>'Siswa', 'admin'=>'Admin'][$role] }} · Waktu Indonesia Barat</p>
+            <p class="pkg-page-subheading">{{ ['teacher'=>'Pamong', 'guru'=>'Guru', 'siswa'=>'Siswa', 'admin'=>'Admin', 'ortu'=>'Orang tua'][$role] }} · Waktu Indonesia Barat</p>
         </div>
         <nav class="pkg-page-actions flex flex-wrap gap-2">
-            <a class="btn-secondary" href="{{ route($base.'index') }}">Jadwal saya</a>
-            <a class="btn-secondary" href="{{ route($base.'index', ['kalender'=>'terbit']) }}">Kalender terbit</a>
+            <a class="btn-secondary" href="{{ route($base.'report') }}">Rekap KBM</a>
+            @if($role !== 'ortu')
+                <a class="btn-secondary" href="{{ route($base.'index') }}">Jadwal saya</a>
+                <a class="btn-secondary" href="{{ route($base.'index', ['kalender'=>'terbit']) }}">Kalender terbit</a>
+            @endif
             @if($role === 'admin')
                 <a class="btn-primary" href="{{ route('staff.kbm.wizard') }}">Susun semester</a>
             @endif
@@ -23,7 +26,7 @@
 </div>
 <script>
     window.addEventListener('pageshow', function (event) {
-        if (event.persisted) window.location.replace(@json(route($base.'index')));
+        if (event.persisted) window.location.replace(@json(route($base.($role === 'ortu' ? 'report' : 'index'))));
     });
 </script>
 @endsection

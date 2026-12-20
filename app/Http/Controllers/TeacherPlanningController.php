@@ -524,6 +524,7 @@ class TeacherPlanningController extends Controller
         $period = $teacherScheduleSession->period;
 
         DB::transaction(function () use ($validated, $teacherScheduleSession, $role, $request, $period): void {
+            $this->guardKbmAssignment($teacherScheduleSession);
             $current = TeacherScheduleAssignment::query()
                 ->where('session_id', $teacherScheduleSession->id)
                 ->where('role', $role)
@@ -571,13 +572,23 @@ class TeacherPlanningController extends Controller
         return back()->with('success', 'Penugasan guru berhasil diperbarui.');
     }
 
+    private function guardKbmAssignment(TeacherScheduleSession $session): void
+    {
+        TeacherScheduleSession::whereKey($session->id)->lockForUpdate()->firstOrFail();
+        if ($session->session_date->year === 2027 && \Illuminate\Support\Facades\Schema::hasTable('kbm_lessons')) {
+            abort_if(DB::table('kbm_lessons')->where('session_id', $session->id)->lockForUpdate()->exists(),
+                409, 'Penugasan KBM terbit tidak dapat diubah.');
+        }
+    }
+
     public function swap(TeacherScheduleSession $teacherScheduleSession): RedirectResponse
     {
         $this->authorizeModule('edit');
         $assignments = $teacherScheduleSession->assignments()->get()->keyBy('role');
         abort_unless($assignments->has('main') && $assignments->has('backup'), 422, 'Pengajar utama dan cadangan harus terisi.');
 
-        DB::transaction(function () use ($assignments): void {
+        DB::transaction(function () use ($assignments, $teacherScheduleSession): void {
+            $this->guardKbmAssignment($teacherScheduleSession);
             $main = $assignments->get('main');
             $backup = $assignments->get('backup');
             $main->update(['role' => 'switching']);

@@ -16,6 +16,12 @@
     </fieldset>
     <label class="block">Hari libur (satu tanggal per baris)<textarea class="pkg-field" name="holidays" placeholder="2027-01-01"></textarea></label>
     <label class="block">Perubahan per tanggal (tanggal, menit Al-Qur’an, Hadits, lainnya; satu baris per tanggal)<textarea class="pkg-field" name="changes" placeholder="2027-01-04 40 25 25"></textarea></label>
+    <details class="space-y-2">
+        <summary class="cursor-pointer">Rombel per hari atau pos (opsional)</summary>
+        <p>Gunakan kelas 7–12 masing-masing sekali. Tanda + menggabungkan kelas, koma memisahkan rombel. Bawaan: 7+8+9,10+11+12.</p>
+        <p>Satu aturan per baris. Tanggal mengalahkan hari (monday, tuesday, friday), lalu default. Tambahkan :quran, :hadits atau :other untuk satu pos. Jika rombel berganti, ketiga pos menjadi sesi berurutan dengan batas guru dihitung per sesi. Hanya untuk bulan baru.</p>
+        <label class="block">Aturan rombel<textarea rows="4" class="pkg-field" name="group_lines" placeholder="default 7,8,9,10,11,12&#10;monday 7+8,9,10+11+12&#10;2027-01-05:other 7+8+9+10+11+12"></textarea></label>
+    </details>
     <details>
         <summary class="cursor-pointer">Tambahan materi PPG (opsional)</summary>
         @forelse($catalog as $item)
