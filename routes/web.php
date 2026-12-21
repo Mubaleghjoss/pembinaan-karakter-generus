@@ -150,6 +150,9 @@ Route::get('/kalender/events', [CalendarController::class, 'publicEvents'])->nam
 // file statis di public/) agar header Content-Type/Content-Length benar sehingga
 // Android menawarkan dialog install setelah unduhan selesai.
 Route::get('/download_app', [AppDownloadController::class, 'page'])->name('public.download-app');
+if (config('app.env') === 'staging') {
+    Route::get('/download', [AppDownloadController::class, 'page'])->name('staging.download');
+}
 Route::get('/download_app/apk', [AppDownloadController::class, 'apk'])
     ->middleware('throttle:30,1')
     ->name('public.download-app.apk');

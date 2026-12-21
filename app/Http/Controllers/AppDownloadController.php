@@ -6,6 +6,7 @@ use App\Models\ThemeSetting;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -24,9 +25,76 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class AppDownloadController extends Controller
 {
+    public const STAGING_ORIGIN = 'https://staging.pkgenerus.my.id';
+
+    private const TESTER_HEADERS = [
+        'Cache-Control' => 'private, no-store, max-age=0',
+        'Referrer-Policy' => 'no-referrer',
+        'X-Robots-Tag' => 'noindex, nofollow, noarchive',
+    ];
+
+    private function stagingRequest(Request $request): bool
+    {
+        $origin = rtrim((string) config('app.url'), '/');
+        $staging = config('app.env') === 'staging';
+        if (! $staging && ! (app()->bound('env') && app('env') === 'staging')
+            && strtolower((string) parse_url($origin, PHP_URL_HOST)) !== 'staging.pkgenerus.my.id'
+            && $request->getHost() !== 'staging.pkgenerus.my.id') {
+            return false;
+        }
+
+        // Jangan pernah kembali ke rilis publik bila konfigurasi staging tidak cocok.
+        abort_unless($staging && $origin === self::STAGING_ORIGIN
+            && $request->root() === self::STAGING_ORIGIN, 404);
+
+        return true;
+    }
+
+    private function testerExpiry(Request $request): ?int
+    {
+        $expires = $request->query->all()['expires'] ?? null;
+        if (! is_string($expires) || ! ctype_digit($expires) || (int) $expires <= now()->timestamp
+            || ! is_string($request->query->all()['signature'] ?? null)
+            || ! $request->hasValidSignature()) {
+            return null;
+        }
+
+        return (int) $expires;
+    }
+
+    private function testerApk(): ?string
+    {
+        $dir = storage_path('app/private/staging-testers');
+        $path = $dir.'/pkg-staging.apk';
+
+        return ! is_link($dir) && ! is_link($path) && is_file($path)
+            && is_readable($path) && filesize($path) > 0 ? $path : null;
+    }
+
+    private function testerPage(Request $request): Response
+    {
+        $expires = $this->testerExpiry($request);
+        $apkUrl = null;
+        if ($expires !== null && $this->testerApk() !== null) {
+            // Laravel menafsirkan integer sebagai durasi, bukan waktu Unix.
+            $apkUrl = URL::temporarySignedRoute('public.download-app.apk', Carbon::createFromTimestamp($expires));
+            abort_unless(str_starts_with($apkUrl, self::STAGING_ORIGIN.'/download_app/apk?'), 404);
+        }
+
+        return response()->view('public.download-app-staging', [
+            'theme' => ThemeSetting::current(),
+            'authorized' => $expires !== null,
+            'apkUrl' => $apkUrl,
+        ], 200, self::TESTER_HEADERS);
+    }
+
     /** Halaman informasi + tombol unduh. */
     public function page(Request $request)
     {
+        if ($this->stagingRequest($request)) {
+            return $this->testerPage($request);
+        }
+
         $release = $this->latestRelease();
         $isAndroid = $this->isAndroid($request);
 
@@ -53,6 +121,17 @@ class AppDownloadController extends Controller
     /** Kirim berkas APK dengan header yang membuat Android menawarkan install. */
     public function apk(Request $request): BinaryFileResponse|StreamedResponse|Response
     {
+        if ($this->stagingRequest($request)) {
+            abort_if($this->testerExpiry($request) === null, 403);
+            $path = $this->testerApk();
+            abort_if($path === null, 404);
+
+            return response()->download($path, 'pkg-staging.apk', self::TESTER_HEADERS + [
+                'Content-Type' => 'application/vnd.android.package-archive',
+                'Content-Length' => (string) filesize($path),
+            ])->setPrivate();
+        }
+
         $release = $this->latestRelease($request->query->all()['abi'] ?? null);
 
         if ($release === null) {

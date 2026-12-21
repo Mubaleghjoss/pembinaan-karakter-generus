@@ -160,8 +160,9 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
         Route::get('/presensi/statistics', [PresensiController::class, 'statistics']);
     });
 
-    // Manual entry and its picker use the same create and student-scope permissions.
+    // Manual entry, schedule and picker share the manual create permission.
     Route::post('/presensi', [PresensiController::class, 'store']);
+    Route::get('/presensi/active-schedule', [PresensiController::class, 'activeSchedule']);
     Route::get('/presensi/manual-students', [PresensiController::class, 'manualStudents']);
 
     Route::middleware(['role.permission:manage_attendance'])->group(function () {

@@ -10,10 +10,12 @@ use App\Http\Requests\Presensi\ScanQrRequest;
 use App\Http\Requests\Presensi\StoreApiPresensiRequest;
 use App\Http\Requests\Presensi\UpdatePresensiRequest;
 use App\Http\Resources\PresensiResource;
+use App\Models\AttendanceSchedule;
 use App\Models\Presensi;
 use App\Models\Siswa;
 use App\Models\User;
 use App\Services\Contracts\PresensiServiceInterface;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -159,6 +161,37 @@ class PresensiController extends Controller
         }
     }
 
+    public function activeSchedule(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isAdmin() || $user->isTeacher())
+            && $user->canCreateApiManualAttendance(), 403);
+
+        $now = now();
+        $schedule = $this->studentSchedule($now);
+
+        return response()->json(['data' => $schedule ? [
+            'id' => $schedule->id,
+            'name' => $schedule->name,
+            'target_audience' => $schedule->target_audience,
+            'tanggal' => $now->toDateString(),
+            'server_time' => $now->format('H:i'),
+            'open_time' => $schedule->open_time->format('H:i'),
+            'close_time' => $schedule->close_time->format('H:i'),
+            'is_open' => $schedule->isOpen($now),
+        ] : null])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function studentSchedule(Carbon $now): ?AttendanceSchedule
+    {
+        $schedule = AttendanceSchedule::getActiveSchedule(AttendanceSchedule::TARGET_SISWA, $now);
+        if ($schedule && ! empty($schedule->days) && ! in_array(strtolower($now->format('l')), $schedule->days, true)) {
+            return null;
+        }
+
+        return $schedule;
+    }
+
     /**
      * List eligible students for manual attendance entry.
      */
@@ -223,6 +256,19 @@ class PresensiController extends Controller
                 'error' => 'Validation failed',
                 'errors' => ['siswa_id' => ['Presensi baru hanya dapat dicatat untuk siswa berstatus Aktif.']],
             ], 422);
+        }
+
+        if ($request->has('attendance_schedule_id')) {
+            $now = now();
+            $schedule = $this->studentSchedule($now);
+            if (! $schedule || $schedule->id !== $request->integer('attendance_schedule_id')
+                || $request->validated('tanggal') !== $now->toDateString() || ! $schedule->isOpen($now)) {
+                return response()->json([
+                    'success' => false,
+                    'error' => 'Validation failed',
+                    'errors' => ['attendance_schedule_id' => ['Jadwal presensi tidak berlaku atau sudah ditutup.']],
+                ], 422);
+            }
         }
 
         $dto = RecordAttendanceDTO::fromRequest($request);

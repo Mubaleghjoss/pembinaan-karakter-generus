@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AttendanceSchedule;
 use App\Models\PamongPermission;
 use App\Models\PamongSiswa;
 use App\Models\Role;
@@ -20,6 +21,8 @@ class ManualPresensiApiTest extends TestCase
 
     private const PICKER = self::ENDPOINT.'/manual-students';
 
+    private const SCHEDULE = self::ENDPOINT.'/active-schedule';
+
     private const BINAAN_MARKER = 'mobile:manual_attendance:create:binaan';
 
     private const ALL_STUDENTS_MARKER = 'mobile:manual_attendance:create:all_students';
@@ -29,6 +32,7 @@ class ManualPresensiApiTest extends TestCase
         $student = Siswa::factory()->create();
         $this->postJson(self::ENDPOINT, $this->attendance($student))->assertUnauthorized();
         $this->getJson(self::PICKER)->assertUnauthorized();
+        $this->getJson(self::SCHEDULE)->assertUnauthorized();
         $this->postJson(self::ENDPOINT.'/scan-qr')->assertUnprocessable()->assertJsonValidationErrors('token');
 
         $admin = User::factory()->inactive()->create(['role_id' => $this->role(User::ROLE_ADMIN, ['*'])->id]);
@@ -38,6 +42,7 @@ class ManualPresensiApiTest extends TestCase
             Sanctum::actingAs($actor, $abilities);
             $this->postJson(self::ENDPOINT, $this->attendance($student))->assertForbidden();
             $this->getJson(self::PICKER)->assertForbidden();
+            $this->getJson(self::SCHEDULE)->assertForbidden();
         }
 
         $this->assertDatabaseCount('presensi', 0);
@@ -106,6 +111,7 @@ class ManualPresensiApiTest extends TestCase
             Sanctum::actingAs($pamong);
             $this->postJson(self::ENDPOINT, $this->attendance($student))->assertForbidden();
             $this->getJson(self::PICKER)->assertForbidden();
+            $this->getJson(self::SCHEDULE)->assertForbidden();
         }
 
         $this->assertDatabaseCount('presensi', 0);
@@ -205,6 +211,85 @@ class ManualPresensiApiTest extends TestCase
         ]);
         $this->getJson(self::PICKER.'?page=1000001&per_page=101&search[]=bad')->assertUnprocessable()
             ->assertJsonValidationErrors(['page', 'per_page', 'search']);
+    }
+
+    public function test_schedule_reports_local_time_and_rechecks_closing_time_on_submit(): void
+    {
+        $schedule = $this->morningSchedule();
+        Sanctum::actingAs($this->activeAdmin());
+        $response = $this->getJson(self::SCHEDULE)->assertOk()->assertExactJson(['data' => [
+            'id' => $schedule->id,
+            'name' => 'Pagi',
+            'target_audience' => 'siswa',
+            'tanggal' => '2026-03-04',
+            'server_time' => '07:12',
+            'open_time' => '07:00',
+            'close_time' => '08:00',
+            'is_open' => true,
+        ]]);
+        $this->assertTrue($response->headers->hasCacheControlDirective('private'));
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+
+        $entry = $this->attendance(Siswa::factory()->create(), 'hadir') + ['jam_masuk' => '07:12'];
+        $this->travelTo(now()->setTime(8, 0, 1));
+        $this->getJson(self::SCHEDULE)->assertOk()->assertJsonPath('data.is_open', false);
+        $this->postJson(self::ENDPOINT, $entry + ['attendance_schedule_id' => $schedule->id])
+            ->assertUnprocessable()->assertJsonValidationErrors('attendance_schedule_id');
+        $this->assertDatabaseCount('presensi', 0);
+        $this->postJson(self::ENDPOINT, $entry)->assertCreated();
+    }
+
+    public function test_schedule_rejects_stale_id_date_and_inapplicable_schedules(): void
+    {
+        $schedule = $this->morningSchedule();
+        Sanctum::actingAs($this->activeAdmin());
+        $entry = $this->attendance(Siswa::factory()->create()) + ['attendance_schedule_id' => $schedule->id];
+        foreach ([null, 'bad', $schedule->id + 1] as $id) {
+            $this->postJson(self::ENDPOINT, ['attendance_schedule_id' => $id] + $entry)
+                ->assertUnprocessable()->assertJsonValidationErrors('attendance_schedule_id');
+        }
+        $this->postJson(self::ENDPOINT, ['tanggal' => '2026-03-03'] + $entry)
+            ->assertUnprocessable()->assertJsonValidationErrors('attendance_schedule_id');
+
+        foreach ([['days' => ['monday']], ['target_audience' => 'pamong'], ['start_date' => '2026-03-05'], ['is_active' => false]] as $change) {
+            $original = $schedule->only(array_keys($change));
+            $schedule->update($change);
+            $this->getJson(self::SCHEDULE)->assertOk()->assertExactJson(['data' => null]);
+            $this->postJson(self::ENDPOINT, $entry)->assertUnprocessable()->assertJsonValidationErrors('attendance_schedule_id');
+            $schedule->update($original);
+        }
+        $this->assertDatabaseCount('presensi', 0);
+    }
+
+    public function test_all_schedule_preserves_teacher_student_scope_and_duplicate_checks(): void
+    {
+        $schedule = $this->morningSchedule();
+        $schedule->update(['target_audience' => 'all']);
+        $teacher = $this->pamong([], ['manual_attendance'], ['create']);
+        Sanctum::actingAs($teacher);
+        $this->getJson(self::SCHEDULE)->assertOk()->assertJsonPath('data.target_audience', 'all');
+        $student = Siswa::factory()->create();
+        $entry = $this->attendance($student, 'hadir') + ['attendance_schedule_id' => $schedule->id];
+        $this->postJson(self::ENDPOINT, $entry)->assertForbidden();
+        PamongSiswa::query()->create(['pamong_id' => $teacher->id, 'siswa_id' => $student->id]);
+        $student->update(['is_active' => false]);
+        $this->postJson(self::ENDPOINT, $entry)->assertUnprocessable()->assertJsonValidationErrors('siswa_id');
+        $student->update(['is_active' => true]);
+        $this->postJson(self::ENDPOINT, $entry)->assertCreated()->assertJsonPath('data.is_verified', true);
+        $this->postJson(self::ENDPOINT, $entry)->assertStatus(400)->assertJsonPath('code', 'DUPLICATE_ATTENDANCE');
+        $this->assertDatabaseCount('presensi', 1);
+    }
+
+    private function morningSchedule(): AttendanceSchedule
+    {
+        $this->travelTo(now()->setDate(2026, 3, 4)->setTime(7, 12));
+        AttendanceSchedule::query()->update(['is_active' => false]);
+
+        return AttendanceSchedule::query()->create([
+            'name' => 'Pagi', 'target_audience' => 'siswa', 'days' => ['wednesday'],
+            'open_time' => '07:00:00', 'late_threshold' => '07:30:00', 'close_time' => '08:00:00',
+            'is_active' => true,
+        ]);
     }
 
     private function activeAdmin(): User
