@@ -2,6 +2,8 @@
 # Immutable staging-only deploy. This script intentionally has no production override.
 set -euo pipefail
 
+# Preparation and activation are separate processes, including on a 077 host.
+umask 022
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 # A detached temporary worktree may be supplied so a deploy never inspects or mutates
@@ -60,41 +62,36 @@ validate_release_source() {
 }
 
 runtime_paths_are_group_writable() {
-    local runtime_dir
-
-    for runtime_dir in "$release_dir/bootstrap/cache" "$SHARED_DIR/storage"; do
-        if find -P "$runtime_dir" -type d \( ! -perm -g+w -o ! -perm -g+x \) -print -quit | grep -q . \
-            || find -P "$runtime_dir" -type f ! -perm -g+w -print -quit | grep -q .; then
-            return 1
-        fi
-    done
+    local blocked
+    blocked="$(find -P "$SHARED_DIR/storage" \( -type d ! -perm -g+wx -o -type f ! -path "$SHARED_DIR/storage/framework/views/*.php" ! -perm -g+w \) -print -quit)" || fail 'Cannot check storage permissions.'
+    [ -z "$blocked" ]
 }
 
 ensure_runtime_group_write_access() {
-    local runtime_dir chmod_failed=0
+    local runtime_dir="$SHARED_DIR/storage" chmod_failed=0
 
-    for runtime_dir in "$release_dir/bootstrap/cache" "$SHARED_DIR/storage"; do
-        mkdir -p "$runtime_dir" || fail "Cannot create runtime directory: $runtime_dir"
-    done
+    # Bootstrap caches are deploy-owned, never group-writable runtime data.
+    # A shared-storage hard link must not widen another release's credentials.
+    local linked
+    linked="$(find -P "$SHARED_DIR/storage" -type f -links +1 -print -quit)" || fail 'Cannot inspect shared storage.'
+    [ -z "$linked" ] || fail 'Permission repair refused: hard-linked storage file.'
 
     runtime_paths_are_group_writable && return
 
     # Only adjust mode bits where needed; the deploy user must not change file groups.
-    for runtime_dir in "$release_dir/bootstrap/cache" "$SHARED_DIR/storage"; do
-        if ! find -P "$runtime_dir" \( -type d \( ! -perm -g+w -o ! -perm -g+x \) -o -type f ! -perm -g+w \) -exec chmod g+rwX {} +; then
-            chmod_failed=1
-        fi
-    done
+    if ! find -P "$runtime_dir" \( -type d ! -perm -g+wx -o -type f -links 1 ! -path "$runtime_dir/framework/views/*.php" ! -perm -g+w \) -exec chmod g+rwX {} +; then
+        chmod_failed=1
+    fi
 
     runtime_paths_are_group_writable && return
 
     # The privileged repair may recurse into other releases. Never run it over
     # an existing cached config (including the still-active predecessor).
-    for config in "$RELEASES_DIR"/*/bootstrap/cache/config.php; do
-        if [ -e "$config" ] || [ -L "$config" ]; then
-            fail "Broad permission repair refused: cached configuration exists; the release was not activated."
-        fi
-    done
+    local cached
+    cached="$(find -P "$RELEASES_DIR" -mindepth 4 -maxdepth 4 -path '*/bootstrap/cache/config.php' -print -quit)" || fail 'Cannot inspect existing release caches.'
+    if [ -n "$cached" ] || [ -L "$CURRENT_LINK" ] || [ -e "$CURRENT_LINK" ]; then
+        fail 'Broad permission repair refused: existing release or cached configuration; the release was not activated.'
+    fi
     if [ -x /usr/local/sbin/pkgenerus-staging-admin ]; then
         echo "INFO=Runtime paths need privileged permission repair; invoking pkgenerus-staging-admin fix-permissions." >&2
         if ! sudo -n /usr/local/sbin/pkgenerus-staging-admin fix-permissions; then
@@ -167,12 +164,12 @@ echo "RELEASE=$release_sha"
 echo "PREVIOUS=${previous:-none}"
 
 [ ! -L "$release_dir" ] || fail "Release directory cannot be a symlink."
+[ ! -d "$previous" ] || [ ! "$previous" -ef "$release_dir" ] || fail 'Cannot rebuild the active release.'
 [ ! -e "$release_dir/storage" ] && [ ! -L "$release_dir/storage" ] || fail "Release storage is unsafe. Use a fresh release directory."
 if [ -d "$release_dir" ]; then
     [ "$action" != --prepare-only ] || fail "Use a fresh release directory for preparation."
     validate_release_source
 else
-    umask 022
     mkdir -p "$release_dir"
     # Archive only committed source: local .env, vendor, and node_modules never enter a release.
     git archive "$release_sha" -- . ':(exclude)storage' ':(exclude)public/storage' | tar -x -C "$release_dir"
@@ -185,8 +182,11 @@ fi
 [ ! -e "$release_dir/.env" ] || [ -L "$release_dir/.env" ] || fail "Release .env is unsafe."
 [ ! -e "$release_dir/storage" ] && [ ! -L "$release_dir/storage" ] || fail "Release storage is unsafe."
 [ ! -e "$release_dir/public/storage" ] && [ ! -L "$release_dir/public/storage" ] || fail "Release public storage is unsafe."
-[ ! -e "$release_dir/vendor" ] || fail "Release must not include vendor."
-[ ! -e "$release_dir/node_modules" ] || fail "Release must not include node_modules."
+# public/build is tracked in this repository and Vite replaces its contents.
+[ ! -L "$release_dir/public/build" ] || fail 'Unsafe Vite output path.'
+for output in vendor node_modules public/hot bootstrap/cache/config.php; do
+    [ ! -e "$release_dir/$output" ] && [ ! -L "$release_dir/$output" ] || fail "Unexpected release output: $output"
+done
 
 if [ "$action" = --prepare-only ]; then
     [ ! -L "$release_dir/.env" ] || fail "Unexpected environment link."
@@ -198,6 +198,20 @@ if [ "$action" = --prepare-only ]; then
 fi
 [ "$action" = --activate ] || fail "Activation not requested."
 
+for tool in composer npm node php curl getfacl setfacl; do
+    command -v "$tool" >/dev/null || fail "Missing activation prerequisite: $tool"
+done
+id -u www-data >/dev/null || fail 'Missing www-data account.'
+cache_dir="$release_dir/bootstrap/cache"
+config_file="$cache_dir/config.php"
+for directory in "$release_dir" "$release_dir/public" "$release_dir/bootstrap" "$cache_dir"; do
+    [ -d "$directory" ] && [ -O "$directory" ] && [ "$(realpath "$directory")" = "$directory" ] || fail 'Unsafe release directory.'
+done
+[ -f "$release_dir/public/index.php" ] && [ ! -L "$release_dir/public/index.php" ] && \
+    [ "$(stat -c %h "$release_dir/public/index.php")" = 1 ] || fail 'Unsafe front controller.'
+# Reject links into shared storage or another release.
+unsafe="$(find -P "$cache_dir" \( ! -type d -a ! -type f -o -type f -links +1 \) -print -quit)" || fail 'Cannot inspect release cache.'
+[ -z "$unsafe" ] || fail 'Unsafe cache entry.'
 for directory in app/public app/private framework/cache/data framework/sessions framework/views logs; do
     mkdir -p "$SHARED_DIR/storage/$directory"
 done
@@ -219,8 +233,6 @@ rm -rf node_modules
 php artisan optimize:clear
 # Finish all broad permission changes BEFORE creating credential-bearing files.
 ensure_runtime_group_write_access
-cache_dir="$release_dir/bootstrap/cache"
-config_file="$cache_dir/config.php"
 [ "$(realpath "$cache_dir")" = "$cache_dir" ] && [ -O "$cache_dir" ] || fail 'Unsafe cache directory.'
 [ ! -e "$config_file" ] && [ ! -L "$config_file" ] || fail 'Unexpected config cache before build.'
 default_acl="$(getfacl -cpd "$cache_dir")" || fail 'Cannot check inherited cache ACL.'
@@ -239,13 +251,61 @@ else
     setfacl --set='u::rw-,u:www-data:r--,g::---,m::r--,o::---' "$config_file"
     expected_acl=$'user::rw-\nuser:www-data:r--\ngroup::---\nmask::r--\nother::---'
 fi
+# Read only the candidate cache. Never echo configuration or accept falsey substitutes.
+php -r '
+    require "vendor/autoload.php";
+    $config = require $argv[1];
+    exit(($config["app"]["env"] ?? null) === "staging"
+        && ($config["app"]["url"] ?? null) === $argv[2]
+        && ($config["fcm"]["enabled"] ?? null) === false ? 0 : 1);
+' "$config_file" "$STAGING_URL" || fail 'Staging identity or FCM suppression unverified.'
+echo 'FCM_BLOCKED=YES'
 php artisan route:cache
-php artisan view:cache
+# Shared compiled views must remain readable by the staging worker. Never
+# recursively change shared permissions or follow links to other data.
+views="$SHARED_DIR/storage/framework/views"
+[ "$(realpath "$views")" = "$views" ] || fail 'Unexpected compiled view path.'
+php -r 'require "vendor/autoload.php"; $c = require $argv[1]; exit(realpath($c["view"]["compiled"] ?? "") === $argv[2] ? 0 : 1);' "$config_file" "$views" || fail 'Unexpected Laravel view cache.'
+(umask 0007; php artisan view:cache)
+compiled=0
+for view in "$views"/*.php; do
+    [[ -f "$view" && ! -L "$view" && "${view##*/}" =~ ^[a-f0-9]{32,64}\.php$ && "$(stat -c %h "$view")" = 1 ]] || fail 'Unsafe or missing compiled view.'
+    if [ -O "$view" ]; then
+        setfacl -P -m u:www-data:r-- "$view" || fail 'Cannot grant Blade read access.'
+        getfacl -cp "$view" | grep -Fx 'user:www-data:r--' >/dev/null || fail 'Blade ACL verification failed.'
+    elif [ "$(stat -c %U "$view")" != www-data ] || (( (8#$(stat -c %a "$view") & 0400) == 0 )); then
+        fail 'Unexpected compiled view owner or mode.'
+    fi
+    compiled=$((compiled + 1))
+done
+printf 'BLADE_ACCESS_VERIFIED=%s\n' "$compiled"
+# A package may install 0600 files despite our umask. Give the worker an
+# explicit reader ACL independent of group inheritance. Never follow links,
+# edit shared paths, or include the credential-bearing cache in this pass.
+setfacl -m u:www-data:r-x "$release_dir" "$release_dir/public" "$release_dir/bootstrap"
+setfacl -m u:www-data:r-- "$release_dir/public/index.php"
+for tree in "$release_dir/vendor" "$release_dir/public/build" "$cache_dir"; do
+    [ -d "$tree" ] && [ "$(realpath "$tree")" = "$tree" ] || fail 'Unsafe generated directory.'
+    unsafe="$(find -P "$tree" \( ! -type d -a ! -type f -o -type f -links +1 \) -print -quit)" || fail 'Cannot inspect generated files.'
+    [ -z "$unsafe" ] || fail 'Unsafe generated entry.'
+    find -P "$tree" ! -path "$config_file" \( -type d -o -type f \) \
+        -exec setfacl --set='u::rwX,u:www-data:rX,g::---,m::rX,o::---' {} + || fail 'Cannot grant www-data release access.'
+done
+for required in vendor/autoload.php public/index.php public/build/manifest.json bootstrap/cache/{services,packages,routes-v7}.php; do
+    [ -s "$required" ] && [ -f "$required" ] && [ ! -L "$required" ] || fail "Missing release prerequisite: $required"
+    getfacl -cp "$required" | grep -Ex 'user:www-data:r-[-x]' >/dev/null || fail "Missing www-data read ACL: $required"
+done
+node scripts/vps/verify-vite-manifest-assets.mjs public/build
+css_asset="$(find "$release_dir/public/build" -type f -name '*.css' -size +0c -print -quit)"
+js_asset="$(find "$release_dir/public/build" -type f -name '*.js' -size +0c -print -quit)"
+[ -n "$css_asset" ] || fail "No built CSS asset found."
+[ -n "$js_asset" ] || fail "No built JavaScript asset found."
 [ "$(stat -c '%a:%U:%h' "$config_file")" = "640:$(id -un):1" ] || fail 'Config cache mode or ownership changed.'
 [ "$(getfacl -cp "$config_file")" = "$expected_acl" ] || fail 'Unexpected config cache ACL.'
 [ "$(php artisan staging:verify-webpush --no-ansi --no-interaction)" = 'WEBPUSH_BLOCKED=YES' ] || fail 'Web Push suppression unverified.'
 echo 'WEBPUSH_BLOCKED=YES'
 
+[ "$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)" = "$previous" ] || fail 'Active release changed.'
 ln -sfn "$release_dir" "$APP_ROOT/current.next"
 mv -Tf "$APP_ROOT/current.next" "$CURRENT_LINK"
 activated=1
@@ -256,10 +316,6 @@ smoke_url "$STAGING_URL/up" "200"
 smoke_url "$STAGING_URL/login" "200 302"
 smoke_url "$STAGING_URL/tracer-bacaan-quran" "200 302"
 
-css_asset="$(find "$release_dir/public/build" -type f -name '*.css' -print -quit)"
-js_asset="$(find "$release_dir/public/build" -type f -name '*.js' -print -quit)"
-[ -n "$css_asset" ] || fail "No built CSS asset found."
-[ -n "$js_asset" ] || fail "No built JavaScript asset found."
 smoke_url "$STAGING_URL${css_asset#"$release_dir/public"}" "200"
 smoke_url "$STAGING_URL${js_asset#"$release_dir/public"}" "200"
 
@@ -274,7 +330,7 @@ fi
 # (not ERR) leave current in place and skip pruning pending operator review.
 # A valid synthetic UUID reaches auth before any lesson lookup. Older releases
 # also have the other routes, so check the newly introduced duty endpoint too.
-for endpoint in sessions schedule reports sessions/00000000-0000-4000-8000-000000000000/duty; do
+for endpoint in sessions schedule reports reminders drafts sessions/00000000-0000-4000-8000-000000000000/duty; do
     api_path="/api/v1/kbm/$endpoint"
     if ! status="$(curl -q --silent --show-error --max-time 20 --request GET \
         --header 'Accept: application/json' --header 'Cache-Control: no-cache' \

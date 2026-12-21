@@ -68,12 +68,35 @@ class KbmController extends Controller
         return ['data' => array_values(array_map(fn ($item) => ['title'=>\App\Services\KbmEvidence::display($item['title'])] + $item, $targets->catalog()))];
     }
 
+    private function ownPlans(Request $request): \Illuminate\Database\Query\Builder
+    {
+        abort_unless($this->role($request) === 'admin', 403);
+        return DB::table('kbm_plans')->where('created_by', $this->actor($request)->id);
+    }
+
+    public function drafts(Request $request): \Illuminate\Http\JsonResponse
+    {
+        $plans = $this->ownPlans($request);
+        $page = (int) ($request->validate(['page' => 'sometimes|integer|min:1|max:1000000'])['page'] ?? 1);
+        $results = $plans->whereNull('published_at')->orderByDesc('created_at')->orderByDesc('id')
+            ->simplePaginate(10, ['id', 'created_at', 'settings->semester as semester',
+                'settings->start_time as start_time'], 'page', $page);
+
+        return response()->json(['role' => 'admin', 'data' => [
+            'page' => $page, 'more' => $results->hasMorePages(),
+            'records' => $results->getCollection()->map(fn ($plan) => [
+                'id' => $plan->id, 'semester' => (int) $plan->semester,
+                'start_time' => $plan->start_time, 'created_at' => $plan->created_at,
+            ]),
+        ]])->header('Cache-Control', 'private, no-store');
+    }
+
     public function generate(Request $request, KbmPlanner $planner): array
     {
         abort_unless($this->role($request) === 'admin', 403);
         $source = $request->validate(['from_draft' => 'sometimes|required|uuid'])['from_draft'] ?? null;
         if ($source) {
-            $parent = DB::table('kbm_plans')->where('id', $source)->first();
+            $parent = $this->ownPlans($request)->where('id', $source)->first();
             abort_unless($parent, 404);
             abort_if($parent->published_at, 409, 'Sudah terbit.');
             $base = json_decode($parent->settings, true, flags: JSON_THROW_ON_ERROR);
@@ -165,8 +188,7 @@ class KbmController extends Controller
 
     public function preview(Request $request, string $id): array
     {
-        abort_unless($this->role($request) === 'admin', 403);
-        $plan = DB::table('kbm_plans')->where('id', $id)->first();
+        $plan = $this->ownPlans($request)->where('id', $id)->first();
         abort_unless($plan, 404);
         $snapshot = json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR);
         $settings = json_decode($plan->settings, true, flags: JSON_THROW_ON_ERROR);
@@ -212,7 +234,7 @@ class KbmController extends Controller
         $request->validate(['confirm' => 'required|accepted']);
         try {
             DB::transaction(function () use ($request, $id, $planner) {
-                $plan = DB::table('kbm_plans')->where('id', $id)->lockForUpdate()->first();
+                $plan = $this->ownPlans($request)->where('id', $id)->lockForUpdate()->first();
                 abort_unless($plan, 404);
                 abort_if($plan->published_at, 409, 'Sudah terbit.');
                 $planner->publish($plan, $this->actor($request)->id);

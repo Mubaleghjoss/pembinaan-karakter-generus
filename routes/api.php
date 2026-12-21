@@ -96,6 +96,7 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
         Route::get('sessions/{id}/progress', 'progress')->whereUuid('id');
         Route::put('sessions/{id}/journal', 'journal')->whereUuid('id');
         Route::get('catalog', 'catalog');
+        Route::get('drafts', 'drafts')->middleware('throttle:30,1');
         Route::post('drafts', 'generate')->middleware('throttle:10,1');
         Route::get('drafts/{id}', 'preview')->whereUuid('id');
         Route::post('drafts/{id}/publish', 'publish')->whereUuid('id');
