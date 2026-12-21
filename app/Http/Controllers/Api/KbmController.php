@@ -91,16 +91,37 @@ class KbmController extends Controller
         ]])->header('Cache-Control', 'private, no-store');
     }
 
+    private function editableSlot(array $row, array $settings, $months, string $now): bool
+    {
+        return empty($row['existing']) && !$months->has(substr($row['date'], 0, 7))
+            && $row['date'].' '.$settings['start_time'] > $now;
+    }
+
+    private function fixedMonths(): \Illuminate\Support\Collection
+    {
+        return \App\Models\TeacherSchedulePeriod::whereYear('month', 2027)->get(['month'])
+            ->mapWithKeys(fn ($p) => [$p->month->format('Y-m') => true]);
+    }
+
     public function generate(Request $request, KbmPlanner $planner): array
     {
         abort_unless($this->role($request) === 'admin', 403);
         $source = $request->validate(['from_draft' => 'sometimes|required|uuid'])['from_draft'] ?? null;
+        $cleared = [];
         if ($source) {
             $parent = $this->ownPlans($request)->where('id', $source)->first();
             abort_unless($parent, 404);
             abort_if($parent->published_at, 409, 'Sudah terbit.');
             $base = json_decode($parent->settings, true, flags: JSON_THROW_ON_ERROR);
-            $patch = $request->validate(['pin' => 'sometimes|required|array:slot,teacher',
+            $allowed = $request->has('clear_teacher') ? ['from_draft', 'clear_teacher']
+                : ['from_draft', 'pin', 'move', 'room', 'reference'];
+            if (array_diff(array_keys($request->all()), $allowed)) {
+                throw ValidationException::withMessages(['from_draft' => 'Gunakan perubahan draf saja.']);
+            }
+            $patch = $request->validate([
+                'clear_teacher' => 'sometimes|required|array:slot',
+                'clear_teacher.slot' => 'required_with:clear_teacher|string|max:60',
+                'pin' => 'sometimes|required|array:slot,teacher',
                 'pin.slot' => 'required_with:pin|string|max:60', 'pin.teacher' => 'present_with:pin|nullable|string|regex:/^[a-f0-9]{64}$/D',
                 'move' => 'sometimes|required|array:piece,date', 'move.piece' => 'required_with:move|string|regex:/^[a-f0-9]{64}$/D',
                 'move.date' => 'present_with:move|nullable|date_format:Y-m-d']);
@@ -120,8 +141,23 @@ class KbmController extends Controller
                     }
                 }
             }
-            if (array_diff(array_keys($request->all()), ['from_draft', 'pin', 'move','room','reference'])) {
-                throw ValidationException::withMessages(['from_draft' => 'Gunakan perubahan draf saja.']);
+            // Only derive vacancies from the saved draft, never from client settings.
+            $cleared = $base['cleared_teachers'] ?? [];
+            $kind = isset($patch['clear_teacher']) ? 'clear_teacher' : 'pin';
+            if (isset($patch[$kind])) {
+                $slot = $patch[$kind]['slot'];
+                $saved = json_decode($parent->snapshot, true, flags: JSON_THROW_ON_ERROR);
+                $row = collect($saved['sessions'])->first(fn ($s) => $s['date'].'@'.$s['start_time'].'@'.$s['rombel'] === $slot);
+                if (!$row || !$this->editableSlot($row, $base, $this->fixedMonths(), now('Asia/Jakarta')->format('Y-m-d H:i'))
+                    || ($kind === 'clear_teacher' && empty($row['profile']))) {
+                    throw ValidationException::withMessages([$kind.'.slot' => 'Penugasan guru tidak dapat diubah.']);
+                }
+                if ($kind === 'clear_teacher') {
+                    unset($base['pins'][$slot]);
+                    $cleared[$slot] = true;
+                } else {
+                    unset($cleared[$slot]);
+                }
             }
             foreach (['pin' => ['slot','teacher'], 'move' => ['piece','date']] as $kind => [$key,$field]) {
                 if (isset($patch[$kind])) {
@@ -134,7 +170,7 @@ class KbmController extends Controller
                 }
             }
             $request->merge($base + ['from_draft' => $source]);
-        } elseif ($request->hasAny(['pin','move','pins','moves','room','room_locks','reference','references'])) {
+        } elseif ($request->hasAny(['clear_teacher','cleared_teachers','pin','move','pins','moves','room','room_locks','reference','references'])) {
             throw ValidationException::withMessages(['from_draft' => 'Pilih draf terlebih dahulu.']);
         }
         $settings = $request->validate([
@@ -176,6 +212,9 @@ class KbmController extends Controller
         }
         $settings['semester'] = (int) $settings['semester'];
         $settings['minutes'] ??= KbmTargets::DEFAULTS;
+        if ($cleared) {
+            $settings['cleared_teachers'] = $cleared;
+        }
         $snapshot = $planner->build($settings);
         $id = (string) Str::uuid();
         DB::table('kbm_plans')->insert([
@@ -192,14 +231,12 @@ class KbmController extends Controller
         abort_unless($plan, 404);
         $snapshot = json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR);
         $settings = json_decode($plan->settings, true, flags: JSON_THROW_ON_ERROR);
-        unset($settings['published_rooms']);
-        $months = \App\Models\TeacherSchedulePeriod::whereYear('month', 2027)->get(['month'])
-            ->mapWithKeys(fn ($p) => [$p->month->format('Y-m') => true]);
+        unset($settings['published_rooms'], $settings['cleared_teachers']);
+        $months = $this->fixedMonths();
         $now = now('Asia/Jakarta')->format('Y-m-d H:i');
         foreach ($snapshot['sessions'] as &$row) {
             $row['slot'] = $row['date'].'@'.$row['start_time'].'@'.$row['rombel'];
-            $row['editable'] = !$plan->published_at && empty($row['existing']) && !$months->has(substr($row['date'], 0, 7))
-                && $row['date'].' '.$settings['start_time'] > $now;
+            $row['editable'] = !$plan->published_at && $this->editableSlot($row, $settings, $months, $now);
             $row['teacher_key'] = isset($row['profile']) ? KbmGroups::teacherKey($row['profile']) : null;
             $row['grades'] = KbmGroups::grades($row['rombel']);
             foreach ($row['targets'] as &$unit) {
@@ -224,6 +261,7 @@ class KbmController extends Controller
                     'name' => $t->publicDisplayName(), 'levels' => $t->rombels, 'nights' => $t->available_nights,
                     'limit' => $t->monthly_limit])->values(),
             'id' => $id, 'excluded_dates' => [], 'status' => $plan->published_at ? 'published' : 'draft',
+            'supports_clear_teacher' => true,
             'publishable' => ! $plan->published_at && ! $snapshot['gaps'],
         ]];
     }

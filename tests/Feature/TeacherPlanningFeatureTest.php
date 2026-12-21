@@ -274,6 +274,46 @@ class TeacherPlanningFeatureTest extends TestCase
         $this->assertStringNotContainsString('pendataanguru', $navigation);
     }
 
+    public function test_planning_shortcuts_and_admin_account_links_target_existing_controls(): void
+    {
+        $role = Role::firstOrCreate(['name' => User::ROLE_GURU], ['display_name' => 'Guru', 'description' => 'Guru']);
+        $guru = User::factory()->create(['role_id' => $role->id, 'status' => 'active', 'username' => 'guru_ahmad']);
+        $linked = TeacherProfile::create(['user_id' => $guru->id] + $this->profileAttributes());
+        $unlinked = TeacherProfile::create([
+            'name' => 'Zaki', 'whatsapp' => '081234567891', 'whatsapp_normalized' => '6281234567891',
+        ] + $this->profileAttributes());
+
+        $this->actingAs($this->admin())->get(route('teacher-planning.index'))
+            ->assertOk()
+            ->assertSee('href="'.route('teacher-materials.index').'"', false)
+            ->assertSeeInOrder([
+                'href="#akun-guru"', 'href="#rencana-jadwal-kbm"', 'href="#plotting-guru"',
+                'id="rencana-jadwal-kbm"', 'id="plotting-guru"', 'id="data-kesediaan"', 'id="akun-guru"',
+                'Akun tertaut:', 'guru_ahmad', 'href="#akun-guru-'.$linked->id.'"', '</summary>',
+                'id="akun-guru-'.$linked->id.'"', 'Reset Password Awal', 'Tautkan akun',
+                'Akun belum tertaut', 'href="#akun-guru-'.$unlinked->id.'"', '</summary>',
+                'id="akun-guru-'.$unlinked->id.'"', 'Buat Akun Guru', 'Tautkan akun',
+            ], false);
+    }
+
+    public function test_pamong_can_see_account_status_but_not_admin_shortcuts(): void
+    {
+        $role = Role::firstOrCreate(['name' => User::ROLE_TEACHER], ['display_name' => 'Pamong', 'description' => 'Pamong']);
+        $pamong = User::factory()->create(['role_id' => $role->id, 'status' => 'active']);
+        $pamong->pamongPermission()->updateOrCreate([], [
+            'menu_permissions' => ['teacher_scheduling'],
+            'crud_permissions' => ['teacher_scheduling' => ['view']],
+        ]);
+        TeacherProfile::create($this->profileAttributes());
+
+        $this->actingAs($pamong)->get(route('teacher-planning.index'))
+            ->assertOk()
+            ->assertSee('Akun belum tertaut')
+            ->assertDontSee('href="#akun-guru-', false)
+            ->assertDontSee('Buat Akun Guru')
+            ->assertDontSee('Reset Password Awal');
+    }
+
     public function test_admin_can_filter_teacher_names_from_clickable_profile_analytics(): void
     {
         $admin = $this->admin();

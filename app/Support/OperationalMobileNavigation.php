@@ -163,6 +163,7 @@ class OperationalMobileNavigation
 
         $add('Administrasi', 'teacher_planning', 'Pendataan & Jadwal Guru', 'calendar', route('teacher-planning.index'), $request->routeIs('teacher-planning.*'), $can('teacher_scheduling'));
         $add('Administrasi', 'settings', 'Pengaturan', 'settings', route('settings.index'), $request->routeIs('settings.*') || $request->routeIs('users.*'), $isAdmin);
+        $add('Administrasi', 'staging_apk', 'Tautan APK Staging', 'database', route('admin.staging-apk'), $request->routeIs('admin.staging-apk'), $isAdmin && StagingApkLinks::available($request));
         $add('Administrasi', 'data_pull', 'Tarik Data', 'database', route('admin.data-pull.index'), $request->routeIs('admin.data-pull.*'), $isAdmin);
         $add('Administrasi', 'certificate', 'Sertifikat Level', 'card', route('admin.certificate.settings', 1), $request->routeIs('admin.certificate.*'), $isAdmin);
 

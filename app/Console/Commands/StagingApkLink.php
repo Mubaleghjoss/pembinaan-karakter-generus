@@ -2,9 +2,8 @@
 
 namespace App\Console\Commands;
 
-use App\Http\Controllers\AppDownloadController;
+use App\Support\StagingApkLinks;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\URL;
 
 final class StagingApkLink extends Command
 {
@@ -14,9 +13,7 @@ final class StagingApkLink extends Command
 
     public function handle(): int
     {
-        $origin = AppDownloadController::STAGING_ORIGIN;
-        if (! app()->environment('staging') || config('app.env') !== 'staging'
-            || rtrim((string) config('app.url'), '/') !== $origin) {
+        if (! StagingApkLinks::available()) {
             $this->error('Perintah ini hanya tersedia pada server staging resmi.');
 
             return self::FAILURE;
@@ -29,9 +26,9 @@ final class StagingApkLink extends Command
             return self::INVALID;
         }
 
-        $link = URL::temporarySignedRoute('public.download-app', now()->addHours((int) $hours));
-        if (! str_starts_with($link, $origin.'/download_app?')) {
-            $this->error('Alamat tautan tidak sesuai dengan alamat staging.');
+        $link = StagingApkLinks::issue((int) $hours);
+        if ($link === null) {
+            $this->error('Periksa alamat staging dan status tautan APK di panel administrasi.');
 
             return self::FAILURE;
         }

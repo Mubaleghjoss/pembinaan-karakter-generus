@@ -105,7 +105,8 @@ final class KbmWebController extends KbmController
         $next = $rows->first(fn ($s) => $s['date'].' '.$s['start_time'] > $now->format('Y-m-d H:i'));
         $upcoming = $next ? $rows->where('date', $next['date'])->where('start_time', $next['start_time']) : [];
         $calendar = $rows->filter(fn ($s) => str_starts_with($s['date'], $month));
-        return $this->page($request, 'calendar', compact('shared', 'month', 'todayRows', 'upcoming', 'calendar'));
+        $drafts = $this->role($request) === 'admin' ? $this->drafts($request)->getData(true)['data'] : null;
+        return $this->page($request, 'calendar', compact('shared', 'month', 'todayRows', 'upcoming', 'calendar', 'drafts'));
     }
 
     public function show(Request $request, string $id, KbmRoom $room)
@@ -198,7 +199,18 @@ final class KbmWebController extends KbmController
         abort_unless($this->role($request) === 'admin', 403);
         $form = $this->form($request);
         if ($form->has('from_draft')) {
+            if ($form->has('clear_teacher')) {
+                $form->validate(['confirm_clear' => 'required|accepted'], [
+                    'confirm_clear.*' => 'Konfirmasikan penghapusan penugasan guru.',
+                ]);
+                $form->request->remove('confirm_clear');
+            }
+            $plotting = $form->hasAny(['pin', 'clear_teacher']);
             $plan = $this->generate($form, $planner)['data'];
+            if ($plotting) {
+                return redirect(route('staff.kbm.review', $plan['id']).'#plotting')
+                    ->with('success', 'Plotting guru tersimpan sebagai draf baru.');
+            }
             return to_route('staff.kbm.review', $plan['id']);
         }
         $form->validate(['group_lines' => 'nullable|string|max:16000', 'holidays' => 'nullable|string|max:4000', 'changes' => 'nullable|string|max:6000',
@@ -239,7 +251,8 @@ final class KbmWebController extends KbmController
     public function review(Request $request, string $id)
     {
         $plan = $this->preview($request, $id)['data'];
-        $slots = [];
+        $teacherCounts = collect($plan['sessions'])->pluck('teacher_key')->filter()->countBy();
+        $assigned = $teacherCounts->sum();
         $seen = [];
         foreach ($plan['sessions'] as $i=>$session) {
             foreach ($session['targets'] as $j=>$target) {
@@ -248,11 +261,8 @@ final class KbmWebController extends KbmController
                     $plan['sessions'][$i]['targets'][$j]['first_occurrence'] = true;
                 }
             }
-            if ($session['editable']) {
-                $slots[] = $session['slot'];
-            }
         }
-        return $this->page($request, 'review', compact('plan', 'slots'));
+        return $this->page($request, 'review', compact('plan', 'teacherCounts', 'assigned'));
     }
 
     public function release(Request $request, string $id, KbmPlanner $planner)

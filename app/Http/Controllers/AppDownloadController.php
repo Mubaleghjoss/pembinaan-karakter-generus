@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ThemeSetting;
+use App\Support\StagingApkLinks;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
@@ -25,7 +26,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class AppDownloadController extends Controller
 {
-    public const STAGING_ORIGIN = 'https://staging.pkgenerus.my.id';
+    public const STAGING_ORIGIN = StagingApkLinks::ORIGIN;
 
     private const TESTER_HEADERS = [
         'Cache-Control' => 'private, no-store, max-age=0',
@@ -44,7 +45,7 @@ class AppDownloadController extends Controller
         }
 
         // Jangan pernah kembali ke rilis publik bila konfigurasi staging tidak cocok.
-        abort_unless($staging && $origin === self::STAGING_ORIGIN
+        abort_unless($staging && app()->environment('staging', 'testing') && $origin === self::STAGING_ORIGIN
             && $request->root() === self::STAGING_ORIGIN, 404);
 
         return true;
@@ -56,6 +57,12 @@ class AppDownloadController extends Controller
         if (! is_string($expires) || ! ctype_digit($expires) || (int) $expires <= now()->timestamp
             || ! is_string($request->query->all()['signature'] ?? null)
             || ! $request->hasValidSignature()) {
+            return null;
+        }
+
+        $generation = StagingApkLinks::generation();
+        if (! StagingApkLinks::active($generation)
+            || ($request->query->all()['generation'] ?? null) !== (StagingApkLinks::parameters($generation)['generation'] ?? null)) {
             return null;
         }
 
@@ -77,7 +84,9 @@ class AppDownloadController extends Controller
         $apkUrl = null;
         if ($expires !== null && $this->testerApk() !== null) {
             // Laravel menafsirkan integer sebagai durasi, bukan waktu Unix.
-            $apkUrl = URL::temporarySignedRoute('public.download-app.apk', Carbon::createFromTimestamp($expires));
+            // Carry only the validated page generation, never upgrade an old page during rotation.
+            $apkUrl = URL::temporarySignedRoute('public.download-app.apk', Carbon::createFromTimestamp($expires),
+                $request->query->has('generation') ? ['generation' => $request->query('generation')] : []);
             abort_unless(str_starts_with($apkUrl, self::STAGING_ORIGIN.'/download_app/apk?'), 404);
         }
 
@@ -86,6 +95,44 @@ class AppDownloadController extends Controller
             'authorized' => $expires !== null,
             'apkUrl' => $apkUrl,
         ], 200, self::TESTER_HEADERS);
+    }
+
+    public function panel(Request $request): Response
+    {
+        abort_unless(StagingApkLinks::available($request), 404);
+        $link = null;
+        $notice = null;
+        $hours = 48;
+        $status = 200;
+        if ($request->isMethod('post')) {
+            $action = $request->validate(['action' => 'required|string|in:create,disable,rotate'])['action'];
+            if ($action === 'create') {
+                $hours = (int) $request->validate(['hours' => 'required|integer|between:1,72'])['hours'];
+                if ($this->testerApk() === null) {
+                    $status = 409;
+                } elseif (($link = StagingApkLinks::issue($hours)) === null) {
+                    $notice = 'Tautan tidak dapat dibuat. Periksa status dan alamat staging.';
+                    $status = 409;
+                }
+            } elseif (! StagingApkLinks::rotate($action === 'disable')) {
+                $notice = 'Perubahan gagal disimpan. Jangan anggap tautan lama sudah dicabut.';
+                $status = 503;
+            } else {
+                $notice = 'Semua tautan lama telah dicabut.';
+            }
+        }
+
+        $generation = StagingApkLinks::generation();
+        $path = $this->testerApk();
+
+        return response()->view('admin.staging-apk', [
+            'size' => $path ? filesize($path) : null,
+            'active' => StagingApkLinks::active($generation),
+            'stateError' => $generation === null,
+            'link' => $link,
+            'hours' => $hours,
+            'notice' => $notice,
+        ], $status, self::TESTER_HEADERS);
     }
 
     /** Halaman informasi + tombol unduh. */

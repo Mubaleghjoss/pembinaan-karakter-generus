@@ -72,7 +72,7 @@ class TeacherPlanningController extends Controller
             ])
             ->first();
         $profilesQuery = TeacherProfile::query()
-            ->with('user:id,name,username');
+            ->with(['user:id,name,username,role_id', 'user.role:id,name']);
         if ($activeProfileFilter) {
             match ($activeProfileFilter['type']) {
                 'status' => $profilesQuery->eligible(),

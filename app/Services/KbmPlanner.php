@@ -102,6 +102,7 @@ final class KbmPlanner
         $units = $this->targets->distribute($settings, $calendar, $gaps);
         $rules = KbmGroups::rules($settings, $calendar);
         $pins = $settings['pins'] ?? [];
+        $cleared = $settings['cleared_teachers'] ?? [];
         $sessions = $blocks = $immutable = $reserved = [];
         foreach ($pins as $slot => $teacherKey) {
             $month = substr($slot, 0, 7);
@@ -198,7 +199,17 @@ final class KbmPlanner
                     }
                 }
                 $teacher = $session = $main = null;
-                if ($period) {
+                $vacant = isset($cleared[$prefix.$group]);
+                if ($vacant) {
+                    unset($cleared[$prefix.$group]);
+                    if (isset($immutable[$date]) || isset($pinned[$group])) {
+                        throw ValidationException::withMessages(['clear_teacher.slot' => 'Jadwal tetap atau terkunci tidak dapat dikosongkan.']);
+                    }
+                    $gaps[] = "$slot: guru";
+                    if ($conflicts) {
+                        $gaps[] = "$slot: bentrok dengan sesi periode lain";
+                    }
+                } elseif ($period) {
                     // Existing periods are immutable, including empty or unrelated drafts.
                     $rows = collect($slots[$date][$group] ?? [])->where('period_id', $period->first()->id);
                     $session = $rows->first(fn ($s) => $s->status === 'scheduled'
@@ -259,7 +270,7 @@ final class KbmPlanner
                     $merge = null;
                     if ($teacher) {
                         $placed[$group] = [$teacher,$size];
-                    } elseif (!$period && !$conflicts && !isset($pinned[$group]) && !isset($immutable[$date])) {
+                    } elseif (!$vacant && !$period && !$conflicts && !isset($pinned[$group]) && !isset($immutable[$date])) {
                         foreach ($placed as $candidate=>[$assigned,$taken]) {
                             $max = $rooms ? ($assignedRooms[$candidate]['capacity'] ?? 0) : $capacity;
                             if ($taken + $size <= $max && $choices->has($assigned->id)) {
@@ -274,7 +285,7 @@ final class KbmPlanner
                         $room['room'] = $assignedRooms[$group] ?? null;
                     }
                 }
-                $sessions[] = $room + [
+                $sessions[] = ($vacant ? ['teacher_cleared' => true] : []) + $room + [
                     'date' => $date, 'semester' => $semester, 'rombel' => $group,
                     'start_time' => substr($start, 0, 5), 'end_time' => substr($end, 0, 5),
                     'teacher' => $teacher?->publicDisplayName(), 'profile' => $teacher?->id,
@@ -282,6 +293,9 @@ final class KbmPlanner
                     'minutes' => $minutes, 'targets' => $targets,
                 ];
             }
+        }
+        if ($cleared) {
+            throw ValidationException::withMessages(['clear_teacher.slot' => 'Slot guru tidak ditemukan.']);
         }
         if ($roomLocks || $references) {
             throw ValidationException::withMessages(['from_draft'=>'Slot ruang atau target rujukan tidak ditemukan.']);

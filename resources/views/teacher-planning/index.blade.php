@@ -10,7 +10,7 @@
             <p class="pkg-page-subheading">Kelola kesediaan MT/MS, pemerataan tugas, konfirmasi, dan jadwal bulanan.</p>
         </div>
         <div class="pkg-page-actions">
-            <a href="{{ route('teacher-materials.index') }}" class="btn-secondary">Pustaka Materi</a>
+            <a href="#akun-guru" class="btn-secondary">Akun Guru</a>
             <a href="{{ route('public.teacher-availability.index') }}" target="_blank" rel="noopener" class="btn-secondary">Buka Formulir</a>
         </div>
     </header>
@@ -42,6 +42,22 @@
             </dl>
         </div>
     @endif
+
+    <nav aria-label="Pintasan jadwal web" class="grid gap-3 sm:grid-cols-3">
+        @foreach([
+            ['#rencana-jadwal-kbm', 'Rencana jadwal KBM', 'Pilih bulan dan buat jadwal web'],
+            ['#plotting-guru', 'Plotting guru', 'Atur pengajar utama dan cadangan per sesi'],
+            [route('teacher-materials.index'), 'Materi', 'Buka Pustaka Materi'],
+        ] as [$href, $title, $description])
+            <a href="{{ $href }}" class="pkg-card flex items-center justify-between gap-3 p-4 transition hover:border-emerald-400 hover:shadow-md focus-visible:ring-2 focus-visible:ring-emerald-500">
+                <span>
+                    <span class="block font-bold text-gray-900 dark:text-white">{{ $title }}</span>
+                    <span class="mt-1 block text-sm text-gray-600 dark:text-gray-300">{{ $description }}</span>
+                </span>
+                <span aria-hidden="true" class="text-xl text-emerald-600 dark:text-emerald-400">{{ str_starts_with($href, '#') ? '↓' : '→' }}</span>
+            </a>
+        @endforeach
+    </nav>
 
     <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-5" aria-label="Ringkasan pengisi formulir guru">
         @foreach([
@@ -195,7 +211,8 @@
         </details>
     </div>
 
-    <section class="pkg-panel p-5">
+    <section id="rencana-jadwal-kbm" class="pkg-panel scroll-mt-24 p-5">
+        <h2 class="mb-4 text-lg font-black text-gray-900 dark:text-white">Rencana jadwal KBM · Web</h2>
         <div class="flex flex-wrap items-end justify-between gap-4">
             <form method="GET" action="{{ route('teacher-planning.index') }}" class="flex flex-wrap items-end gap-3">
                 <div><label class="form-label">Bulan jadwal</label><input name="month" type="month" value="{{ $selectedMonth->format('Y-m') }}" class="pkg-field"></div>
@@ -284,7 +301,7 @@
     </section>
 
     @if($period)
-    <section class="pkg-panel overflow-hidden">
+    <section id="plotting-guru" class="pkg-panel scroll-mt-24 overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 p-5 dark:border-gray-700">
             <div>
                 <h2 class="text-xl font-black text-gray-900 dark:text-white">Jadwal {{ $period->month->translatedFormat('F Y') }}</h2>
@@ -499,14 +516,18 @@
         </div>
     </section>
     @else
-        <section class="pkg-empty-state"><div class="pkg-empty-icon"></div><h2 class="pkg-empty-title">Belum ada jadwal bulan ini</h2><p class="pkg-empty-copy">Atur template lalu pilih “Buat Jadwal Bulanan”.</p></section>
+        <section id="plotting-guru" class="pkg-empty-state scroll-mt-24">
+            <div class="pkg-empty-icon"></div>
+            <h2 class="pkg-empty-title">Belum ada jadwal bulan ini</h2>
+            <p class="pkg-empty-copy">Untuk memulai plotting guru, atur template lalu pilih <a href="#rencana-jadwal-kbm" class="font-bold underline">Buat Jadwal Bulanan</a>.</p>
+        </section>
     @endif
 
     <section id="data-kesediaan" class="pkg-panel scroll-mt-24 overflow-hidden">
         <div class="border-b border-gray-200 p-5 dark:border-gray-700">
             <div class="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                    <h2 class="text-xl font-black text-gray-900 dark:text-white">Data Kesediaan Guru</h2>
+                    <h2 id="akun-guru" class="scroll-mt-24 text-xl font-black text-gray-900 dark:text-white">Data Kesediaan Guru</h2>
                     @if($activeProfileFilter)
                         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                             Menampilkan {{ $profiles->total() }} nama untuk kategori
@@ -534,7 +555,19 @@
                                 @if($period) · Bulan ini {{ $profile->current_assignments_count ?? 0 }} tugas ({{ $profile->current_main_count ?? 0 }} utama, {{ $profile->current_backup_count ?? 0 }} cadangan) @endif
                             </p>
                         </div>
-                        <span class="text-sm font-semibold text-emerald-600">Edit data</span>
+                        <span class="flex min-w-0 flex-wrap items-center gap-3 text-sm">
+                            @if($profile->user)
+                                <span class="break-all rounded-xl bg-emerald-50 px-3 py-2 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">Akun tertaut: <strong>{{ $profile->user->username }}</strong></span>
+                            @else
+                                <span class="rounded-xl bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Akun belum tertaut</span>
+                            @endif
+                            @if(auth()->user()->isAdmin())
+                                <a href="#akun-guru-{{ $profile->id }}" class="btn-secondary !px-3 !py-2"
+                                   aria-label="Kelola akun {{ $profile->name }}"
+                                   x-data @click.stop="$el.closest('details').open = true">Kelola akun</a>
+                            @endif
+                            <span class="font-semibold text-emerald-600">Edit data</span>
+                        </span>
                     </summary>
                     <form method="POST" action="{{ route('teacher-planning.profiles.update', $profile) }}" class="mt-5 grid gap-4 border-t border-gray-200 pt-5 dark:border-gray-700 sm:grid-cols-2">
                         @csrf @method('PUT')
@@ -553,10 +586,10 @@
                                 @endif
                             </div>
                         </div>
-                        <div class="rounded-2xl border border-sky-200 bg-sky-50 p-4 dark:border-sky-900/60 dark:bg-sky-950/30 sm:col-span-2">
+                        <div id="akun-guru-{{ $profile->id }}" tabindex="-1" class="scroll-mt-24 rounded-2xl border border-sky-200 bg-sky-50 p-4 target:ring-2 target:ring-sky-500 dark:border-sky-900/60 dark:bg-sky-950/30 sm:col-span-2">
                             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                                 <div>
-                                    <p class="font-bold text-gray-900 dark:text-white">Akun Portal Guru</p>
+                                    <p class="font-bold text-gray-900 dark:text-white">Akun Portal Guru · {{ $profile->name }}</p>
                                     @if($profile->user)
                                         <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Tertaut ke <span class="font-bold">{{ $profile->user->username }}</span>. Role akun tidak diubah oleh penyuntingan profil.</p>
                                     @else
@@ -571,12 +604,21 @@
                                     @endif
                                 @endif
                             </div>
+                            <div class="mt-3">
+                                <label for="tautkan-akun-{{ $profile->id }}" class="form-label">Tautkan akun</label>
+                                <select id="tautkan-akun-{{ $profile->id }}" name="user_id" class="pkg-field w-full">
+                                    <option value="">Tanpa akun</option>
+                                    @foreach($linkableUsers as $user)
+                                        <option value="{{ $user->id }}" @selected($profile->user_id === $user->id)>{{ $user->name ?: $user->username }}</option>
+                                    @endforeach
+                                </select>
+                                <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">Pilih akun yang sudah ada, lalu klik Simpan Profil.</p>
+                            </div>
                         </div>
                         <div><label class="form-label">Nama lengkap</label><input name="name" value="{{ $profile->name }}" class="pkg-field w-full" required></div>
                         <div><label class="form-label">Nama publik/panggilan</label><input name="public_name" value="{{ $profile->public_name }}" class="pkg-field w-full"></div>
                         <div><label class="form-label">Kelompok</label><select name="kelompok" class="pkg-field w-full">@foreach($groups as $value => $label)<option value="{{ $value }}" @selected($profile->kelompok === $value)>{{ $label }}</option>@endforeach</select></div>
                         <div><label class="form-label">WhatsApp</label><input name="whatsapp" value="{{ $profile->whatsapp }}" class="pkg-field w-full" required></div>
-                        <div><label class="form-label">Tautkan akun</label><select name="user_id" class="pkg-field w-full"><option value="">Tanpa akun</option>@foreach($linkableUsers as $user)<option value="{{ $user->id }}" @selected($profile->user_id === $user->id)>{{ $user->name ?: $user->username }}</option>@endforeach</select></div>
                         <div><label class="form-label">Jenis kesediaan</label><select name="participation_role" class="pkg-field w-full">@foreach(['main_backup'=>'Utama & cadangan','main'=>'Utama','backup'=>'Cadangan','as_needed'=>'Sesuai kebutuhan','unavailable'=>'Belum memungkinkan'] as $value=>$label)<option value="{{ $value }}" @selected($profile->participation_role === $value)>{{ $label }}</option>@endforeach</select></div>
                         <fieldset><legend class="form-label">Rombel</legend><div class="space-y-2">@foreach($rombels as $value=>$label)<label class="pkg-check"><input type="checkbox" name="rombels[]" value="{{ $value }}" @checked(in_array($value, $profile->rombels ?? [], true))><span>{{ $label }}</span></label>@endforeach</div></fieldset>
                         <fieldset><legend class="form-label">Malam</legend><div class="space-y-2">@foreach($nights as $value=>$label)<label class="pkg-check"><input type="checkbox" name="available_nights[]" value="{{ $value }}" @checked(in_array($value, $profile->available_nights ?? [], true))><span>{{ $label }}</span></label>@endforeach</div></fieldset>

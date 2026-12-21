@@ -613,6 +613,10 @@ Route::middleware('auth')->group(function () {
     Route::put('/profile/mobile-menu-favorites', [ProfileController::class, 'updateMobileMenuFavorites'])
         ->name('profile.mobile-menu-favorites.update');
 
+    Route::match(['get', 'post'], '/admin/staging-apk', [AppDownloadController::class, 'panel'])
+        ->middleware(['admin.only', 'throttle:12,1,staging-apk:'])
+        ->name('admin.staging-apk');
+
     // Pendataan dan penjadwalan guru MT/MS.
     Route::get('/pendataan-guru', [TeacherPlanningController::class, 'index'])->name('teacher-planning.index');
     Route::put('/pendataan-guru/akses', [TeacherPlanningController::class, 'updateInvite'])->name('teacher-planning.invite.update');

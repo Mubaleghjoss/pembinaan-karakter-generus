@@ -1,0 +1,52 @@
+@extends('layouts.app')
+@section('title', 'Tautan APK Staging')
+
+@section('content')
+<div class="mx-auto max-w-4xl space-y-5 px-4 py-8 text-gray-900 dark:text-gray-100 sm:px-6">
+    <div class="pkg-page-header">
+        <div>
+            <h1 class="pkg-page-heading">Tautan APK Staging</h1>
+            <p class="pkg-page-subheading">Bagikan hanya kepada penguji yang disetujui.</p>
+        </div>
+        <a class="pkg-btn-secondary px-4 py-2" href="{{ route('teacher-planning.index') }}#akun-guru">Pendataan Guru · Data Kesediaan Guru</a>
+    </div>
+    <section class="pkg-panel space-y-3 p-5">
+        <h2 class="font-semibold">Status unduhan: {{ $stateError ? 'Status tidak terbaca, akses ditolak' : ($active ? 'Aktif' : 'Nonaktif') }}</h2>
+        @if($size)
+            <p>pkg-staging.apk · {{ number_format($size / 1048576, 2, ',', '.') }} MB</p>
+        @else
+            <p>Berkas uji belum tersedia. Minta pengelola server memasang APK staging.</p>
+        @endif
+        @if($notice)<p role="status">{{ $notice }}</p>@endif
+        <form method="post" action="{{ route('admin.staging-apk') }}" class="flex flex-wrap items-end gap-3">
+            @csrf
+            <input type="hidden" name="action" value="create">
+            <label>Masa berlaku (1–72 jam)
+                <input class="pkg-field mt-1 block" type="number" name="hours" min="1" max="72" required value="{{ $hours }}">
+            </label>
+            <button class="pkg-btn-primary px-4 py-2 disabled:opacity-50" @disabled(!$active || !$size)>Buat tautan</button>
+        </form>
+        @error('hours')<p role="alert">Masukkan bilangan bulat 1–72 jam.</p>@enderror
+        @if($link)
+            <div class="pkg-card-soft space-y-3 p-4" x-data="{ message: '' }">
+                <label>Tautan rahasia · berlaku {{ $hours }} jam. Salin sebelum meninggalkan halaman.
+                    <input class="pkg-field mt-2 w-full" readonly autocomplete="off" x-ref="link" value="{{ $link }}" @click="$el.select()">
+                </label>
+                <button type="button" class="pkg-btn-secondary px-4 py-2" @click="(async () => { try { await navigator.clipboard.writeText($refs.link.value); message = 'Tautan disalin.' } catch { $refs.link.select(); message = 'Salin teks yang dipilih secara manual.' } })()">Salin tautan</button>
+                <span role="status" x-text="message"></span>
+            </div>
+        @endif
+    </section>
+    <section class="pkg-panel space-y-3 p-5">
+        <h2 class="font-semibold">Cabut akses</h2>
+        <p>Semua tautan halaman dan berkas lama, termasuk dari perintah server, akan berhenti berfungsi. Mengaktifkan kembali tidak memulihkan tautan lama.</p>
+        <form method="post" action="{{ route('admin.staging-apk') }}" class="flex flex-wrap gap-3" onsubmit="return confirm('Cabut semua tautan lama?')">
+            @csrf
+            <button name="action" value="rotate" class="pkg-btn-secondary px-4 py-2">{{ $active ? 'Cabut semua tautan' : 'Aktifkan dengan tautan baru' }}</button>
+            @if($active)
+                <button name="action" value="disable" class="btn-danger px-4 py-2">Cabut dan nonaktifkan</button>
+            @endif
+        </form>
+    </section>
+</div>
+@endsection

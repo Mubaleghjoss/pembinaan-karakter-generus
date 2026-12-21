@@ -367,6 +367,86 @@ class KbmMobileTest extends TestCase
         }
     }
 
+    private function singleNightDraft(): array
+    {
+        $excluded = [];
+        foreach (\Carbon\CarbonPeriod::create('2027-01-02', '2027-06-30') as $day) {
+            $excluded[] = $day->toDateString();
+        }
+        return ['semester' => 2, 'start_time' => '19:30', 'capacity' => 100, 'excluded_dates' => $excluded];
+    }
+
+    public function test_clear_teacher_survives_recalculation_without_merge_and_pin_restores_assignment(): void
+    {
+        $this->travelTo(now('Asia/Jakarta')->setDate(2026, 12, 20));
+        $url = '/api/v1/kbm/drafts';
+        $this->token($this->staff('admin')->createToken('admin')->plainTextToken);
+        foreach (['smp', 'sma'] as $level) {
+            $this->teacher($level)->teacherProfile->update(['rombels' => ['smp', 'sma']]);
+        }
+        $draft = $this->postJson($url, $this->singleNightDraft())->assertOk()
+            ->assertJsonPath('data.supports_clear_teacher', true)->assertJsonPath('data.publishable', true)->json('data');
+        $slot = $draft['sessions'][1]['slot'];
+        $key = $draft['sessions'][1]['teacher_key'];
+        $pin = ['slot' => $slot, 'teacher' => $key];
+        $parent = $this->postJson($url, ['from_draft' => $draft['id'], 'pin' => $pin])->assertOk()->json('data.id');
+        $original = DB::table('kbm_plans')->where('id', $parent)->first();
+        $clear = ['clear_teacher' => ['slot' => $slot]];
+        $this->postJson($url, ['from_draft' => $draft['id']] + $clear)->assertOk()
+            ->assertJsonPath('data.sessions.1.teacher_cleared', true)->assertJsonPath('data.sessions.1.merge_with', null);
+        $id = $this->postJson($url, ['from_draft' => $parent] + $clear)->assertOk()->json('data.id');
+        $this->assertNotSame($parent, $id);
+        $this->assertEquals($original, DB::table('kbm_plans')->where('id', $parent)->first());
+        $copy = $this->postJson($url, ['from_draft' => $id])->assertOk()->json('data.id');
+        foreach ([$id, $copy] as $saved) {
+            $preview = $this->getJson("$url/$saved")->assertOk()->assertJsonPath('data.supports_clear_teacher', true)
+                ->assertJsonPath('data.publishable', false)->assertJsonPath('data.gaps', ['2027-01-01 sma: guru'])->json('data');
+            $this->assertArrayNotHasKey($slot, $preview['pins'] ?? []);
+            $row = collect($preview['sessions'])->firstWhere('slot', $slot);
+            $this->assertTrue($row['teacher_cleared']);
+            $this->assertNull($row['teacher']);
+            $this->assertNull($row['teacher_key']);
+            $this->assertNull($row['merge_with']);
+        }
+        $this->postJson("$url/$copy/publish", ['confirm' => true])->assertConflict();
+        $this->postJson($url, ['from_draft' => $copy] + $clear)->assertUnprocessable();
+        foreach ([$key, null] as $teacher) {
+            $restored = $this->postJson($url, ['from_draft' => $copy, 'pin' => ['slot' => $slot, 'teacher' => $teacher]])
+                ->assertOk()->assertJsonPath('data.publishable', true)->json('data');
+            $row = collect($restored['sessions'])->firstWhere('slot', $slot);
+            $this->assertFalse($row['teacher_cleared'] ?? false);
+            $this->assertSame($key, $row['teacher_key']);
+            $this->assertSame($teacher, $restored['pins'][$slot] ?? null);
+        }
+        $this->assertDatabaseCount('teacher_schedule_sessions', 0);
+        $this->assertDatabaseCount('kbm_lessons', 0);
+    }
+
+    public function test_clear_teacher_requires_valid_exclusive_patch_and_editable_occupied_owner_slot(): void
+    {
+        $this->travelTo(now('Asia/Jakarta')->setDate(2026, 12, 20));
+        $url = '/api/v1/kbm/drafts';
+        $owner = $this->staff('admin')->createToken('admin')->plainTextToken;
+        $guru = $this->teacher('smp');
+        $draft = $this->token($owner)->postJson($url, $this->singleNightDraft())->assertOk()->json('data');
+        $slot = collect($draft['sessions'])->firstWhere('rombel', 'smp')['slot'];
+        $empty = collect($draft['sessions'])->firstWhere('rombel', 'sma')['slot'];
+        $patch = ['from_draft' => $draft['id'], 'clear_teacher' => ['slot' => $slot]];
+        $this->token($guru->createToken('guru', ['kbm:guru'])->plainTextToken)->postJson($url, $patch)->assertForbidden();
+        $this->token($this->staff('admin')->createToken('admin')->plainTextToken)->postJson($url, $patch)->assertNotFound();
+        $this->token($owner)->postJson($url, $this->singleNightDraft() + ['clear_teacher' => ['slot' => $slot]])->assertUnprocessable();
+        foreach ([['slot' => $empty], ['slot' => 'bad'], ['slot' => $slot, 'teacher' => null], []] as $invalid) {
+            $this->postJson($url, ['clear_teacher' => $invalid] + $patch)->assertUnprocessable();
+        }
+        $this->postJson($url, $patch + ['pin' => ['slot' => $slot, 'teacher' => null]])->assertUnprocessable();
+        $this->postJson($url, $patch + ['room' => ['slot' => $slot, 'name' => null]])->assertUnprocessable();
+        $this->travelTo(now('Asia/Jakarta')->setDate(2027, 1, 2));
+        $this->postJson($url, $patch)->assertUnprocessable();
+        DB::table('kbm_plans')->where('id', $draft['id'])->update(['published_at' => now()]);
+        $this->postJson($url, $patch)->assertConflict();
+        $this->assertDatabaseCount('kbm_plans', 1);
+    }
+
     public function test_dynamic_partition_pins_locked_move_and_room_scopes(): void
     {
         $this->travelTo(now('Asia/Jakarta')->setDate(2026, 12, 20));

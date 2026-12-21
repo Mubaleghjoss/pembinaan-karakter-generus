@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\Role;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
@@ -40,6 +42,80 @@ final class StagingApkLinkTest extends TestCase
             File::deleteDirectory($this->sandbox);
         }
         parent::tearDown();
+    }
+
+    private function signIn(string $role = User::ROLE_ADMIN): void
+    {
+        $record = Role::firstOrCreate(['name' => $role], ['display_name' => $role, 'description' => $role]);
+        $this->actingAs(User::factory()->create(['role_id' => $record->id, 'status' => 'active']));
+        $this->app->instance('env', 'staging');
+        $this->withSession(['_token' => 'panel-test'])->withHeader('X-CSRF-TOKEN', 'panel-test');
+    }
+
+    public function test_panel_requires_admin_official_staging_and_csrf(): void
+    {
+        $panel = route('admin.staging-apk');
+        $this->getJson($panel)->assertUnauthorized();
+        $this->signIn(User::ROLE_TEACHER);
+        $this->postJson($panel, ['action' => 'disable'])->assertForbidden();
+        $this->signIn();
+        $this->get('https://example.org/admin/staging-apk')->assertNotFound();
+        $this->get($panel)->assertOk()->assertSee('Data Kesediaan Guru')->assertSee('#akun-guru')
+            ->assertSee('pkg-staging.apk')->assertDontSee('signature=');
+        $this->withHeader('X-CSRF-TOKEN', 'wrong')->post($panel, ['action' => 'disable'])->assertStatus(419);
+        $this->app->instance('env', 'production');
+        $this->get($panel)->assertNotFound();
+    }
+
+    public function test_panel_validates_duration_file_and_rate_limit(): void
+    {
+        $this->signIn();
+        $panel = route('admin.staging-apk');
+        foreach ([0, 73, '1.5'] as $hours) {
+            $this->postJson($panel, compact('hours') + ['action' => 'create'])->assertUnprocessable();
+        }
+        File::delete($this->apk);
+        $this->post($panel, ['action' => 'create', 'hours' => 1])->assertStatus(409)->assertDontSee('signature=');
+        for ($i = 0; $i < 8; $i++) {
+            $this->get($panel)->assertOk();
+        }
+        $this->post($panel, ['action' => 'disable'])->assertStatus(429);
+    }
+
+    public function test_rotation_and_disable_cover_cli_page_and_direct_download(): void
+    {
+        $this->signIn();
+        $panel = route('admin.staging-apk');
+        $legacy = URL::temporarySignedRoute('public.download-app', now()->addHour());
+        $legacyApk = URL::temporarySignedRoute('public.download-app.apk', now()->addHour());
+        $created = $this->post($panel, ['action' => 'create', 'hours' => 1])->assertOk()
+            ->assertSee($legacy)->assertSee('Salin tautan')->assertHeader('Referrer-Policy', 'no-referrer');
+        $this->assertTrue($created->headers->hasCacheControlDirective('no-store'));
+        $this->post($panel, ['action' => 'rotate'])->assertOk();
+        $this->get($legacy)->assertDontSee('Unduh APK Staging');
+        $this->head($legacyApk)->assertForbidden();
+        $this->assertSame(0, Artisan::call('staging:apk-link', ['--hours' => 72]));
+        $page = trim(Artisan::output());
+        $this->post($panel, ['action' => 'create', 'hours' => 72])->assertOk()->assertSee($page);
+        $apk = $this->get($page)->assertOk()->viewData('apkUrl');
+        $this->get($apk)->assertDownload('pkg-staging.apk');
+        $this->post($panel, ['action' => 'disable'])->assertOk();
+        $this->assertSame(1, Artisan::call('staging:apk-link'));
+        $this->post($panel, ['action' => 'create', 'hours' => 1])->assertStatus(409);
+        $this->get($apk)->assertForbidden();
+        $this->post($panel, ['action' => 'rotate'])->assertOk();
+        $this->get($page)->assertDontSee('Unduh APK Staging');
+        $this->get($apk)->assertForbidden();
+        $this->get($legacyApk)->assertForbidden();
+        $state = storage_path('app/private/staging-apk-links/generation');
+        File::put($state, 'invalid');
+        $this->assertSame(1, Artisan::call('staging:apk-link'));
+        File::delete($state);
+        $this->get($legacyApk)->assertForbidden();
+        $this->assertSame(1, Artisan::call('staging:apk-link'));
+        File::deleteDirectory(dirname($state));
+        $this->get($legacyApk)->assertForbidden();
+        $this->assertSame(1, Artisan::call('staging:apk-link'));
     }
 
     public function test_only_instructions_without_a_valid_temporary_link(): void

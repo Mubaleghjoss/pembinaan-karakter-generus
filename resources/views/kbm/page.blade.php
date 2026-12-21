@@ -16,11 +16,18 @@
             @if(in_array($role, ['guru', 'admin'], true))
                 <a class="btn-secondary" href="{{ route($base.'attendance') }}">Presensi guru</a>
             @endif
-            @if($role === 'admin')
-                <a class="btn-primary" href="{{ route('staff.kbm.wizard') }}">Susun semester</a>
-            @endif
         </nav>
     </header>
+    @if($role === 'admin')
+        <nav aria-label="Pengelolaan KBM" class="grid gap-3 sm:grid-cols-3">
+            <a class="btn-primary" href="{{ route('staff.kbm.wizard') }}">Rencana jadwal KBM</a>
+            <a class="btn-primary" href="{{ route('staff.kbm.index') }}#plotting">Plotting guru</a>
+            <a class="btn-primary" href="{{ route('teacher-materials.index') }}">Materi</a>
+        </nav>
+        @isset($drafts)
+            @include('kbm.drafts')
+        @endisset
+    @endif
     @if($section === 'error')
         <div class="pkg-card p-4" role="alert"><strong>Belum tersimpan.</strong> {{ $message }} Kembali dan periksa isian atau muat ulang jadwal.</div>
     @else
