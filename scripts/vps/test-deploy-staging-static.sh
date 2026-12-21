@@ -47,6 +47,8 @@ grep -Fq '(umask 0007; php artisan view:cache)' "$script"
 [ "$(line_of 'Broad permission repair refused:')" -lt "$(line_of 'sudo -n /usr/local/sbin/pkgenerus-staging-admin')" ]
 grep -Fq 'if [ -n "$cached" ] || [ -L "$CURRENT_LINK" ]' "$script"
 grep -Fq 'runtime_dir="$SHARED_DIR/storage"' "$script"
+[ "$(line_of 'Unsafe staging runtime directory:')" -lt "$(line_of 'Cannot inspect shared storage.')" ]
+if grep -Eq 'artisan (optimize:clear|cache:clear)' "$script"; then exit 1; fi
 grep -Fq 'find -P "$tree" ! -path "$config_file"' "$script"
 grep -Fq 'u::rwX,u:www-data:rX,g::---,m::rX,o::---' "$script"
 [ "$(line_of 'php artisan view:cache')" -lt "$(line_of 'Cannot grant www-data release access.')" ]

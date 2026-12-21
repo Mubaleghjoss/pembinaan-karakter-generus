@@ -70,6 +70,21 @@ runtime_paths_are_group_writable() {
 ensure_runtime_group_write_access() {
     local runtime_dir="$SHARED_DIR/storage" chmod_failed=0
 
+    # A live pool owns private cache shards, logs and sessions. Only validate
+    # its directory boundaries; never traverse or chmod worker-owned data.
+    if [ -L "$CURRENT_LINK" ] || [ -e "$CURRENT_LINK" ]; then
+        local relative dir
+        for relative in . app app/public app/private framework framework/cache framework/cache/data framework/sessions framework/views logs; do
+            dir="${runtime_dir}/${relative}"
+            [ "$relative" != . ] || dir="$runtime_dir"
+            [ -d "$dir" ] && [ "$(realpath "$dir")" = "$dir" ] &&
+                [ "$(stat -c %G "$dir")" = www-data ] &&
+                [[ "$(stat -c %A "$dir")" =~ ^d....w[xs] ]] || fail "Unsafe staging runtime directory: $relative"
+        done
+        [ -w "$runtime_dir/framework/views" ] || fail 'Blade directory is not writable.'
+        return 0
+    fi
+
     # Bootstrap caches are deploy-owned, never group-writable runtime data.
     # A shared-storage hard link must not widen another release's credentials.
     local linked
@@ -230,7 +245,8 @@ npm ci --no-audit --no-fund
 npm run build
 rm -rf node_modules
 
-php artisan optimize:clear
+# Fresh immutable source has no old caches. Do not flush the live application cache.
+php artisan config:clear
 # Finish all broad permission changes BEFORE creating credential-bearing files.
 ensure_runtime_group_write_access
 [ "$(realpath "$cache_dir")" = "$cache_dir" ] && [ -O "$cache_dir" ] || fail 'Unsafe cache directory.'
