@@ -188,9 +188,9 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
 
     Route::prefix('admin')->controller(AdminAccountsController::class)->group(function () {
         Route::get('capabilities', 'capabilities');
-        Route::prefix('accounts/{role}')->where(['role' => 'pamong|siswa|ortu', 'id' => '[0-9]+'])->group(function () {
+        Route::prefix('accounts/{role}')->where(['role' => 'pamong|siswa|ortu|guru', 'id' => '[0-9]+'])->group(function () {
             Route::get('/', 'index');
-            Route::patch('{id}', 'rename')->middleware('throttle:30,1,account-rename:');
+            Route::patch('{id}', 'rename')->where('role', 'pamong|siswa|ortu')->middleware('throttle:30,1,account-rename:');
             Route::post('{id}/reset-password', 'resetPassword')->middleware('throttle:10,1,account-reset:');
         });
     });

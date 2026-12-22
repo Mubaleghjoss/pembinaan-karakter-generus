@@ -132,7 +132,10 @@ class AcademicDashboardTest extends TestCase
         $this->assertFalse($sections->contains('label', 'Akademik'));
         $labels = $sections->pluck('items')->flatten(1)->pluck('label');
         $this->assertTrue($labels->contains('Materi'));
-        $this->assertTrue($labels->contains('Pendataan & Jadwal Guru'));
+        $this->assertFalse($labels->contains('Pendataan & Jadwal Guru'));
+        $pamong->pamongPermission()->update(['crud_permissions' => ['teacher_scheduling' => ['view']]]);
+        $permitted = $menu->build($pamong->fresh('role'), Request::create('/dashboard'));
+        $this->assertTrue(collect($permitted['sheet_sections'])->pluck('items')->flatten(1)->pluck('label')->contains('Pendataan & Jadwal Guru'));
         $this->actingAs($pamong)->getJson('/akademik')->assertForbidden();
     }
 }

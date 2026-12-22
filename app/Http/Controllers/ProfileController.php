@@ -228,7 +228,7 @@ class ProfileController extends Controller
     }
 
     /**
-     * Update the current admin's ordered mobile menu favorites.
+     * Update only the signed-in user's ordered, currently authorized shortcuts.
      */
     public function updateMobileMenuFavorites(
         Request $request,
@@ -236,7 +236,7 @@ class ProfileController extends Controller
     ) {
         $user = Auth::user();
 
-        abort_unless($user->isAdmin(), 403, 'Favorit menu hanya dapat diatur oleh Admin.');
+        abort_unless($user->isAdmin() || $user->isTeacher(), 403);
 
         if ($request->boolean('reset')) {
             $user->forceFill(['mobile_menu_favorites' => null])->save();
@@ -244,18 +244,21 @@ class ProfileController extends Controller
             return back()->with('success', 'Favorit menu dikembalikan ke susunan awal.');
         }
 
+        $config = $navigation->build($user, $request)['favorites'];
         $validated = $request->validate([
             'favorites_present' => ['required', 'accepted'],
-            'favorites' => ['nullable', 'array', 'max:'.OperationalMobileNavigation::MAX_FAVORITES],
-            'favorites.*' => ['string', 'distinct', Rule::in($navigation->adminFavoriteKeys())],
+            'favorites' => ['required', 'array', 'list', 'min:'.$config['min'], 'max:'.$config['max']],
+            'favorites.*' => ['bail', 'required', 'string', 'distinct', Rule::in(array_column($config['available_items'], 'key'))],
         ], [
-            'favorites.max' => 'Favorit menu maksimal enam pilihan.',
+            'favorites.required' => 'Pilih menu favorit terlebih dahulu.',
+            'favorites.min' => 'Pilih minimal :min menu favorit.',
+            'favorites.max' => 'Favorit menu maksimal :max pilihan.',
             'favorites.*.distinct' => 'Menu favorit tidak boleh dipilih lebih dari satu kali.',
             'favorites.*.in' => 'Pilihan menu favorit tidak valid.',
         ]);
 
         $user->forceFill([
-            'mobile_menu_favorites' => array_values($validated['favorites'] ?? []),
+            'mobile_menu_favorites' => $validated['favorites'],
         ])->save();
 
         return back()->with('success', 'Favorit menu berhasil disimpan.');

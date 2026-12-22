@@ -7,7 +7,11 @@
     $user = auth()->user();
     $isAdmin = $user->isAdmin();
     $queue = collect($verificationQueue ?? [])
-        ->filter(fn ($item) => $isAdmin || $user->hasPamongMenuAccess($item['menu']))
+        ->filter(fn ($item) => $isAdmin || match ($item['key']) {
+            'jurnal' => app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal($user),
+            'tugas_pkg' => $user->isTeacher() && $user->hasPamongMenuAccess('tracer_karakter'),
+            default => $user->hasPamongMenuAccess($item['menu']),
+        })
         ->values();
     $totalQueue = $queue->sum('count');
     $canManualAttendance = $isAdmin
@@ -75,8 +79,11 @@
         @endif
     </div>
 
-    @if($isAdmin)
+    @if($isAdmin || $user->isTeacher())
         @include('dashboard.admin-activities')
+    @endif
+    @if($isAdmin)
+        @include('dashboard.admin-today')
     @endif
 
     @if($dashboardQrData)
@@ -136,7 +143,7 @@
             @endforeach
         </section>
     @elseif($queue->isNotEmpty())
-    <div class="pkg-panel mb-4 p-4 sm:p-5">
+    <div id="antrean" tabindex="-1" class="pkg-panel mb-4 scroll-mt-24 p-4 sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
                 <h2 class="text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-400">Antrean Verifikasi</h2>
@@ -164,8 +171,8 @@
     </div>
     @endif
 
-    @unless($isAdmin)
-    {{-- Aksi cepat Pamong --}}
+    @unless($isAdmin || $user->isTeacher())
+    {{-- Aksi cepat peran lain --}}
     <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         @if($canManualAttendance)
             <a href="{{ route('manual-attendance.helper') }}" class="pkg-panel p-3 text-center transition hover:shadow-md">

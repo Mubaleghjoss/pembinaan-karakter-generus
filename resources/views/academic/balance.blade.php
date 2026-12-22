@@ -5,6 +5,11 @@
     #balance summary { cursor:pointer; padding:.5rem 0 }
     #balance #matrix { scroll-margin-top:6rem }
     #balance th, #balance td { padding:.75rem }
+    #balance .pkg-cards-mobile { overflow-wrap:anywhere }
+    @media print {
+        #balance .pkg-cards-mobile { display:none !important }
+        #balance .pkg-table-desktop { display:block !important }
+    }
     @media (max-width:640px) {
         #balance form, #balance header { display:grid; grid-template-columns:minmax(0,1fr) }
         #balance th, #balance td { padding:.5rem }
@@ -14,6 +19,7 @@
 @section('content')
 @php
     $review = route('staff.kbm.review', $id);
+    $load = fn($values, $period) => $period === 'total' ? array_sum($values) : ($values[$period] ?? 0);
     $monthName = fn($value) => \Carbon\Carbon::parse($value.'-01')->locale('id')->translatedFormat('F');
 @endphp
 <div id="balance" class="mx-auto max-w-6xl space-y-5 text-gray-900 dark:text-gray-100">
@@ -47,7 +53,32 @@
         </section>
         <section class="pkg-card space-y-3 p-4">
             <h2 class="font-bold">Beban guru per bulan</h2>
-            <div class="overflow-auto" tabindex="0" role="region" aria-label="Beban guru">
+            <div class="pkg-cards-mobile space-y-3 text-sm">
+                <nav class="flex flex-wrap gap-2" aria-label="Simulasi per bulan">
+                    @foreach($months as $m)
+                        <a class="p-3 underline" href="{{ route('staff.kbm.balance', ['id'=>$id, 'month'=>$m]) }}">{{ $monthName($m) }}</a>
+                    @endforeach
+                </nav>
+                @forelse($counts as $teacher)
+                    <article class="pkg-card-soft space-y-2 p-3">
+                        <h3 class="font-bold">{{ $teacher['name'] }} ({{ $teacher['code'] }})</h3>
+                        <p>Batas/bulan: {{ $teacher['limit'] ?: 'bebas' }}</p>
+                        <dl>
+                            @foreach([...$months, 'total'] as $m)
+                                @php($a = $load($teacher['before'], $m))
+                                @php($b = $load($teacher['after'], $m))
+                                <div class="flex flex-wrap justify-between gap-2 border-t py-2">
+                                    <dt>{{ $m === 'total' ? 'Semester' : $monthName($m) }}</dt>
+                                    <dd>{{ $a }} @if($a !== $b)<strong class="text-blue-700 dark:text-blue-300"><span aria-hidden="true">→</span> <span class="sr-only">Usulan:</span> {{ $b }}</strong>@endif</dd>
+                                </div>
+                            @endforeach
+                        </dl>
+                    </article>
+                @empty
+                    <p>Belum ada guru utama tersedia.</p>
+                @endforelse
+            </div>
+            <div class="pkg-table-desktop overflow-auto" tabindex="0" role="region" aria-label="Beban guru">
 
                 <table class="w-full whitespace-nowrap text-left text-sm">
                     <thead><tr><th class="p-2">Guru · batas/bulan</th>
@@ -57,8 +88,8 @@
                     @forelse($counts as $teacher)
                         <tr class="border-t"><th scope="row" class="p-2">{{ $teacher['name'] }} ({{ $teacher['code'] }}) · {{ $teacher['limit'] ?: 'bebas' }}</th>
                             @foreach([...$months, 'total'] as $m)
-                                @php($a = $m === 'total' ? array_sum($teacher['before']) : ($teacher['before'][$m] ?? 0))
-                                @php($b = $m === 'total' ? array_sum($teacher['after']) : ($teacher['after'][$m] ?? 0))
+                                @php($a = $load($teacher['before'], $m))
+                                @php($b = $load($teacher['after'], $m))
                                 <td class="p-2">{{ $a }} @if($a !== $b)<strong class="text-blue-700 dark:text-blue-300">→ {{ $b }}</strong>@endif</td>
                             @endforeach
                         </tr>
@@ -87,7 +118,29 @@
         <section id="matrix" class="pkg-card space-y-3 p-4">
             <h2 class="font-bold">Guru per tanggal dan rombel</h2>
             <p>Pilih sesi untuk mengatur tugas di draf asal.</p>
-            <div class="max-h-96 overflow-auto" tabindex="0" role="region" aria-label="Matriks sesi">
+            <div class="pkg-cards-mobile space-y-3 text-sm">
+                @forelse($matrix as $date => $columns)
+                    <article class="space-y-2 rounded-lg border p-3">
+                        <h3 class="font-bold">{{ \Carbon\Carbon::parse($date)->locale('id')->translatedFormat('D, j M') }}</h3>
+                        @foreach(array_keys($groups) as $group)
+                            <h4 class="font-semibold">{{ strtoupper($group) }}</h4>
+                            @forelse($columns[$group] ?? [] as $cell)
+                                <a href="{{ $review }}#slot-{{ $cell['slot'] }}" class="block rounded-lg p-3 {{ $cell['next'] !== null ? 'bg-blue-50 dark:bg-blue-900' : 'pkg-card-soft' }}">
+                                    <span class="sr-only">{{ $date }} · {{ strtoupper($group) }} · </span>
+                                    <span class="underline">{{ $cell['time'] }} · {{ $cell['teacher'] ?? 'Tanpa guru' }}</span>
+                                    @if($cell['next'] !== null)<strong class="block">Usulan: {{ $cell['next'] }}</strong>@endif
+                                    <span class="block">{{ $cell['label'] }}{{ $cell['pin'] ? ' · Dikunci' : '' }}</span>
+                                </a>
+                            @empty
+                                <p>Tidak ada sesi.</p>
+                            @endforelse
+                        @endforeach
+                    </article>
+                @empty
+                    <p>Belum ada sesi.</p>
+                @endforelse
+            </div>
+            <div class="pkg-table-desktop max-h-96 overflow-auto" tabindex="0" role="region" aria-label="Matriks sesi">
                 <table class="w-full text-left text-sm">
                     <thead class="sticky top-0 bg-white dark:bg-gray-800"><tr><th class="p-2">Tanggal</th>
                         @foreach(array_keys($groups) as $group)<th class="p-2">{{ strtoupper($group) }}</th>@endforeach

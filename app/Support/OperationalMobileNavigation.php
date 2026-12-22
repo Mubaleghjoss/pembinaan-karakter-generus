@@ -7,15 +7,17 @@ use Illuminate\Http\Request;
 
 class OperationalMobileNavigation
 {
-    public const MAX_FAVORITES = 6;
+    public const MIN_FAVORITES = 4;
+    public const MAX_FAVORITES = 8;
 
     public const DEFAULT_ADMIN_FAVORITES = [
-        'dashboard',
-        'students',
-        'attendance',
-        'task_verification',
-        'materials',
-        'teacher_planning',
+        'active_tasks', 'task_verification', 'quran_reading', 'attendance',
+        'materials', 'academic_dashboard', 'students', 'calendar',
+    ];
+
+    private const DEFAULT_PAMONG_FAVORITES = [
+        'task_verification', 'attendance_helper', 'quran_reading', 'pamong_attendance',
+        'materials', 'calendar', 'active_tasks', 'chat',
     ];
 
     /** Shared by the admin sidebar and mobile menu. */
@@ -102,12 +104,14 @@ class OperationalMobileNavigation
         };
 
         $isAdmin = $user->isAdmin();
-        $can = static fn (string $permission): bool => $user->hasPamongMenuAccess($permission);
+        $requiresView = ['presensi', 'jadwal', 'siswa', 'export', 'catatan_rapat', 'group_chat', 'gamification', 'game', 'tracer_bacaan_quran'];
+        $can = static fn (string $permission): bool => $user->hasPamongMenuAccess($permission)
+            && (! $user->isTeacher() || ! in_array($permission, $requiresView, true) || $user->hasPamongCrudPermission($permission, 'view'));
         $canGeneralAttendance = $isAdmin || $can('presensi');
         $canCalendar = $isAdmin || $can('calendar');
         $canManualAttendance = $isAdmin || $can('manual_attendance');
         $canSchedule = $isAdmin || $can('jadwal');
-        $canJournal = $isAdmin || $can('rpp_journals');
+        $canJournal = app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal($user);
 
         $add('Data Utama', 'dashboard', 'Dashboard', 'home', route('dashboard'), $request->routeIs('dashboard'), $can('dashboard'));
         $add('Data Utama', 'students', 'Siswa', 'users', route('siswa.index'), $request->routeIs('siswa.*'), $can('siswa'));
@@ -128,6 +132,8 @@ class OperationalMobileNavigation
             $items += $this->academicItems($request, $journalBadge);
         }
 
+        $add('Akademik', 'kbm_schedule', 'Jadwal KBM', 'calendar', route('staff.kbm.index'), $request->routeIs('staff.kbm.index', 'staff.kbm.show'), ! $isAdmin && $canJournal);
+        $add('Presensi', 'attendance_helper', 'Bantu Isi Presensi', 'attendance', route('manual-attendance.helper'), $request->routeIs('manual-attendance.helper'), $canManualAttendance && $user->hasPamongCrudPermission('manual_attendance', 'create'));
         $add('Presensi', 'attendance', 'Presensi Siswa', 'attendance', route('presensi.index'), $request->routeIs('presensi.index') && $request->query('tab') !== 'input', $canGeneralAttendance);
         $add(
             'Presensi',
@@ -135,8 +141,8 @@ class OperationalMobileNavigation
             'Input Manual',
             'check',
             route('presensi.index', ['tab' => 'input']).'#input',
-            $request->routeIs('manual-attendance.*') || ($request->routeIs('presensi.index') && $request->query('tab') === 'input'),
-            $canManualAttendance
+            ($request->routeIs('manual-attendance.*') && ! $request->routeIs('manual-attendance.helper')) || ($request->routeIs('presensi.index') && $request->query('tab') === 'input'),
+            $canManualAttendance && $canGeneralAttendance
         );
         $add('Presensi', 'attendance_points', 'Poin Kehadiran', 'check', route('cek-kehadiran.index'), $request->routeIs('cek-kehadiran.*'), $can('cek_kehadiran'));
         $add('Presensi', 'pamong_attendance', 'Presensi Pamong', 'attendance', route('pamong-presensi.index'), $request->routeIs('pamong-presensi.*'), $can('pamong_presensi'));
@@ -168,8 +174,8 @@ class OperationalMobileNavigation
             'Verifikasi Tugas PKG',
             'check',
             route('tugas-pkg.verification'),
-            $request->routeIs('tugas-pkg.verification') || $request->routeIs('tracer-karakter.*'),
-            $can('tracer_karakter'),
+            $request->routeIs('tugas-pkg.verification*') || $request->routeIs('tracer-karakter.*'),
+            $can('tracer_karakter') && ($isAdmin || $user->isTeacher()),
             $verificationBadge
         );
         $add(
@@ -196,11 +202,14 @@ class OperationalMobileNavigation
         $add('Gamifikasi', 'gamification', 'Gamifikasi', 'game', route('admin.gamification.badges'), $request->routeIs('admin.gamification.*') && ! $request->routeIs('admin.gamification.transactions'), $can('gamification'));
         $add('Gamifikasi', 'point_transactions', 'Riwayat Transaksi', 'report', route('admin.gamification.transactions'), $request->routeIs('admin.gamification.transactions'), $can('gamification'));
         $add('Gamifikasi', 'rpg', 'Game 29 Karakter', 'rpg', route('admin.rpg.index'), $request->routeIs('admin.rpg.*'), $can('game'));
-        $add('Gamifikasi', 'arcade', 'Pecah Karakter (Arcade)', 'game', route('arcade.index'), $request->routeIs('arcade.*'), true, 0, '_blank');
+        $add('Gamifikasi', 'arcade', 'Pecah Karakter (Arcade)', 'game', route('arcade.index'), $request->routeIs('arcade.*'), $can('game'), 0, '_blank');
         $add('Gamifikasi', 'boss_battle', 'Boss Online', 'game', route('admin.boss.index'), $request->routeIs('admin.boss.*'), $isAdmin);
         $add('Gamifikasi', 'karakter_luhur', 'Bank 29 Karakter', 'book', route('admin.karakter-luhur.index'), $request->routeIs('admin.karakter-luhur.*'), $isAdmin);
 
-        $add('Administrasi', 'teacher_planning', 'Pendataan & Jadwal Guru', 'calendar', route('teacher-planning.index'), $request->routeIs('teacher-planning.*'), ! $isAdmin && $can('teacher_scheduling'));
+        $add('Gamifikasi', 'doa', 'Bank Doa', 'book', route('admin.doa.index'), $request->routeIs('admin.doa.*'), $isAdmin);
+        $add('Administrasi', 'announcements', 'Pengumuman Aplikasi', 'news', route('admin.announcements.index'), $request->routeIs('admin.announcements.*'), $isAdmin);
+        $add('Administrasi', 'registration', 'Pendaftaran Generus', 'users', route('admin.generus-registration.index'), $request->routeIs('admin.generus-registration.*'), $isAdmin);
+        $add('Akademik', 'teacher_planning', 'Pendataan & Jadwal Guru', 'calendar', route('teacher-planning.index'), $request->routeIs('teacher-planning.*'), ! $isAdmin && $can('teacher_scheduling') && $user->hasPamongCrudPermission('teacher_scheduling', 'view'));
         $add('Administrasi', 'settings', 'Pengaturan', 'settings', route('settings.index'), $request->routeIs('settings.*'), $isAdmin);
         $add('Administrasi', 'staging_apk', 'Tautan APK Staging', 'database', route('admin.staging-apk'), $request->routeIs('admin.staging-apk'), $isAdmin && StagingApkLinks::available($request));
         $add('Administrasi', 'data_pull', 'Tarik Data', 'database', route('admin.data-pull.index'), $request->routeIs('admin.data-pull.*'), $isAdmin);
@@ -217,9 +226,8 @@ class OperationalMobileNavigation
             ->values()
             ->all();
 
-        $bottomItems = $isAdmin
-            ? $this->adminBottomItems($items, $request)
-            : $this->pamongBottomItems($items);
+        $personalized = $isAdmin || $user->isTeacher();
+        $bottomItems = $personalized ? $this->groupedBottomItems($items, $isAdmin) : $this->pamongBottomItems($items);
 
         $accountItems = [
             [
@@ -253,97 +261,60 @@ class OperationalMobileNavigation
             'items' => $accountItems,
         ];
 
-        $bottomKeys = collect($bottomItems)->pluck('key');
+        $bottomActive = collect($bottomItems)->contains('active', true);
 
         return [
             'tone' => $isAdmin ? 'blue' : 'teal',
             'portal_label' => $isAdmin ? 'Portal Admin' : 'Portal Pamong',
-            'home_url' => route('dashboard'),
+            'home_url' => $items['dashboard']['url'] ?? route('profile.show'),
             'profile_url' => route('profile.show'),
             'profile_label' => 'profil',
             'user_name' => $user->display_name,
             'user_meta' => $user->operationalRoleLabel(),
             'photo_url' => $user->avatar_url,
             'bottom_items' => collect($bottomItems)->map(fn (array $item): array => $this->withoutInternalFields($item))->values()->all(),
-            'more_active' => collect($items)->contains(fn (array $item, string $key): bool => ! $bottomKeys->contains($key) && (bool) $item['active'])
-                || collect($accountItems)->contains(fn (array $item): bool => (bool) $item['active']),
+            'more_active' => ! $bottomActive && (collect($items)->contains('active', true) || collect($accountItems)->contains('active', true)),
             'sheet_sections' => $sections,
             'push' => [
                 'subscribe_url' => route('pwa.push-subscriptions.store'),
                 'unsubscribe_url' => route('pwa.push-subscriptions.destroy'),
-                'badge_count' => $verificationBadge,
+                'badge_count' => $items['task_verification']['badge'] ?? 0,
             ],
             'logout_url' => route('logout'),
-            'favorites' => $isAdmin ? $this->adminFavorites($user, $items) : null,
+            'favorites' => $personalized ? $this->favorites($user, $items + [
+                'profile' => $accountItems[0],
+                'id_card' => $accountItems[1],
+            ]) : null,
         ];
     }
 
-    /**
-     * @return array<int, string>
-     */
-    public function adminFavoriteKeys(): array
+    /** Each group opens its first authorized destination; Lainnya retains the full directory. */
+    private function groupedBottomItems(array $items, bool $isAdmin): array
     {
-        return [
-            'dashboard',
-            'students',
-            'parents',
-            'pamong',
-            'classes',
-            'export',
-            'attendance',
-            'attendance_recap',
-            'generus_recap',
-            'manual_attendance',
-            'attendance_points',
-            'pamong_attendance',
-            'attendance_schedule',
-            'qr',
-            'calendar',
-            'news',
-            'materials',
-            'presentations',
-            'rpp_journals',
-            'chat',
-            'group_chat',
-            'meeting_notes',
-            'active_tasks',
-            'task_verification',
-            'task_master',
-            'witness_reports',
-            'gamification',
-            'point_transactions',
-            'rpg',
-            'teacher_planning',
-            'academic_dashboard',
-            'academic_monitor',
-            'kbm_schedule',
-            'settings',
-            'data_pull',
-            'certificate',
+        $groups = [
+            'Beranda' => ['home', ['dashboard']],
+            'Verifikasi' => ['check', ['task_verification', 'witness_reports', 'quran_reading']],
+            'Presensi' => ['attendance', ['attendance', 'pamong_attendance', 'attendance_helper', 'manual_attendance', 'attendance_points', 'attendance_schedule', 'qr', 'calendar']],
+            'Akademik' => ['book', ['academic_dashboard', 'kbm_schedule', 'materials', 'rpp_journals', 'teacher_planning', 'presentations', 'active_tasks', 'task_master']],
         ];
-    }
+        $bottom = [];
+        foreach ($groups as $label => [$icon, $keys]) {
+            $members = collect($keys)->map(fn ($key) => $items[$key] ?? null)->filter();
+            $first = $members->first();
+            if (! $first) {
+                continue;
+            }
+            $active = $members->contains('active', true);
+            if ($label === 'Akademik') {
+                $active = $active || collect($items)->where('section', 'Akademik')->except('admin_accounts')->contains('active', true);
+            }
+            if ($label === 'Verifikasi' && ($isAdmin || isset($items['dashboard']))) {
+                $first['url'] = route('dashboard').'#antrean';
+            }
+            $bottom[] = array_replace($first, compact('label', 'icon', 'active'));
+        }
 
-    /**
-     * @param  array<string, array<string, mixed>>  $items
-     * @return array<int, array<string, mixed>>
-     */
-    private function adminBottomItems(array $items, Request $request): array
-    {
-        $definitions = [
-            ['key' => 'dashboard', 'label' => 'Beranda', 'icon' => 'home', 'active' => $request->routeIs('dashboard')],
-            ['key' => 'students', 'label' => 'Data', 'icon' => 'users', 'active' => $request->routeIs('siswa.*') || $request->routeIs('ortu-management.*') || $request->routeIs('pamong.*') || $request->routeIs('kelas.*') || $request->routeIs('export.*')],
-            ['key' => 'attendance', 'label' => 'Presensi', 'icon' => 'attendance', 'active' => $request->routeIs('presensi.*') || $request->routeIs('manual-attendance.*') || $request->routeIs('cek-kehadiran.*') || $request->routeIs('pamong-presensi.*') || $request->routeIs('attendance-schedule.*') || $request->routeIs('qr.*') || $request->routeIs('calendar.*')],
-            ['key' => 'task_verification', 'label' => 'Tugas', 'icon' => 'check', 'active' => $request->routeIs('tugas-pkg.*') || $request->routeIs('tracer-karakter.*') || $request->routeIs('karakter.*') || $request->routeIs('laporan-penyaksian.*') || $request->routeIs('pr.*')],
-            ['key' => 'materials', 'label' => 'Konten', 'icon' => 'book', 'active' => $request->routeIs('berita.*') || $request->routeIs('materi.*') || $request->routeIs('presentations.*') || $request->routeIs('materi-rpp-journals.*') || $request->routeIs('pamong.chat.*') || $request->routeIs('group-chat.*') || $request->routeIs('catatan-rapat.*')],
-        ];
-
-        return collect($definitions)
-            ->filter(fn (array $definition): bool => isset($items[$definition['key']]))
-            ->map(function (array $definition) use ($items): array {
-                return array_replace($items[$definition['key']], $definition);
-            })
-            ->values()
-            ->all();
+        return $bottom;
     }
 
     /**
@@ -402,15 +373,19 @@ class OperationalMobileNavigation
      * @param  array<string, array<string, mixed>>  $items
      * @return array<string, mixed>
      */
-    private function adminFavorites(User $user, array $items): array
+    private function favorites(User $user, array $items): array
     {
-        $stored = $user->mobile_menu_favorites;
-        $selectedKeys = $stored === null ? self::DEFAULT_ADMIN_FAVORITES : (array) $stored;
-        $selectedKeys = collect($selectedKeys)
-            ->filter(fn ($key): bool => is_string($key) && isset($items[$key]) && in_array($key, $this->adminFavoriteKeys(), true))
-            ->unique()
-            ->take(self::MAX_FAVORITES)
-            ->values();
+        $preferred = $user->isAdmin() ? self::DEFAULT_ADMIN_FAVORITES : self::DEFAULT_PAMONG_FAVORITES;
+        $keys = array_keys($items);
+        $minimum = min(self::MIN_FAVORITES, count($keys));
+        $defaults = collect($preferred)->intersect($keys)->merge($keys)->unique()
+            ->take($user->isAdmin() ? self::MAX_FAVORITES : $minimum)->values();
+        $selectedKeys = collect($user->mobile_menu_favorites ?? $defaults)
+            ->filter(fn ($key): bool => is_string($key) && isset($items[$key]))
+            ->unique()->take(self::MAX_FAVORITES)->values();
+        if ($selectedKeys->count() < $minimum) {
+            $selectedKeys = $selectedKeys->merge($defaults)->unique()->take($minimum)->values();
+        }
 
         return [
             'selected_keys' => $selectedKeys->all(),
@@ -418,8 +393,7 @@ class OperationalMobileNavigation
                 ->map(fn (string $key): array => $this->withoutInternalFields($items[$key]))
                 ->values()
                 ->all(),
-            'available_items' => collect($this->adminFavoriteKeys())
-                ->filter(fn (string $key): bool => isset($items[$key]))
+            'available_items' => collect($keys)
                 ->map(fn (string $key): array => [
                     'key' => $key,
                     'label' => $items[$key]['label'],
@@ -427,7 +401,8 @@ class OperationalMobileNavigation
                 ])
                 ->values()
                 ->all(),
-            'default_keys' => self::DEFAULT_ADMIN_FAVORITES,
+            'default_keys' => $defaults->all(),
+            'min' => self::MIN_FAVORITES,
             'max' => self::MAX_FAVORITES,
             'update_url' => route('profile.mobile-menu-favorites.update'),
         ];

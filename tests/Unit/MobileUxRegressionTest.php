@@ -97,8 +97,9 @@ class MobileUxRegressionTest extends TestCase
         $this->assertStringContainsString('pkg-portal-mobile-main', $layout);
         $this->assertStringContainsString('Portal Admin', $navigation);
         $this->assertStringContainsString('Portal Pamong', $navigation);
-        $this->assertStringContainsString('pamongBottomItems', $navigation);
-        $this->assertStringContainsString('MAX_FAVORITES = 6', $navigation);
+        $this->assertStringContainsString('groupedBottomItems', $navigation);
+        $this->assertStringContainsString('MIN_FAVORITES = 4', $navigation);
+        $this->assertStringContainsString('MAX_FAVORITES = 8', $navigation);
     }
 
     public function test_chat_views_use_mobile_master_detail_and_visibility_aware_polling(): void

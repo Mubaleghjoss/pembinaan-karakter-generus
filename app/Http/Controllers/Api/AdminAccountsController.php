@@ -5,8 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Siswa;
 use App\Models\User;
-use Illuminate\Database\Eloquent\Builder;
+use App\Services\TeacherAccountReset;
 use App\Support\StudentLoginHistory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
@@ -18,10 +19,10 @@ class AdminAccountsController extends Controller
 {
     private function canRename(string $role): bool
     {
-        return $role === 'pamong' || StudentLoginHistory::ready();
+        return $role === 'pamong' || (in_array($role, ['siswa', 'ortu'], true) && StudentLoginHistory::ready());
     }
-    private const LOGIN = ['pamong' => 'username', 'siswa' => 'nis', 'ortu' => 'ortu_username'];
-    private const NAME = ['pamong' => 'name', 'siswa' => 'nama', 'ortu' => 'nama_wali'];
+    private const LOGIN = ['pamong' => 'username', 'guru' => 'username', 'siswa' => 'nis', 'ortu' => 'ortu_username'];
+    private const NAME = ['pamong' => 'name', 'guru' => 'name', 'siswa' => 'nama', 'ortu' => 'nama_wali'];
 
     private function authorizeAdmin(Request $request): void
     {
@@ -35,7 +36,7 @@ class AdminAccountsController extends Controller
         $guarded = StudentLoginHistory::ready();
         return response()->json(['data' => [
             'accounts' => array_map(fn ($rename) => ['can_rename' => $rename, 'can_reset_password' => true,
-                'reservation_version' => $guarded ? 1 : null], ['pamong' => true, 'siswa' => $guarded, 'ortu' => $guarded]),
+                'reservation_version' => $guarded ? 1 : null], ['pamong' => true, 'guru' => false, 'siswa' => $guarded, 'ortu' => $guarded]),
             'materi' => ['can_manage' => true, 'max_pdf_bytes' => 10485760, 'folders_endpoint' => '/api/v1/materi/folders'],
         ]])->header('Cache-Control', 'private, no-store');
     }
@@ -44,6 +45,7 @@ class AdminAccountsController extends Controller
     {
         return match ($role) {
             'pamong' => User::query()->whereHas('role', fn ($q) => $q->where('name', User::ROLE_TEACHER)),
+            'guru' => User::query()->whereHas('role', fn ($q) => $q->where('name', User::ROLE_GURU)),
             'siswa' => Siswa::query(),
             'ortu' => Siswa::query()->whereNotNull('ortu_username')->where('ortu_username', '<>', ''),
         };
@@ -88,7 +90,7 @@ class AdminAccountsController extends Controller
         $others = $account->newModelQuery()->whereKeyNot($account->getKey());
         $others->where(function ($q) use ($role, $login) {
             $q->where(self::LOGIN[$role], $login);
-            if ($role === 'pamong') {
+            if (in_array($role, ['pamong', 'guru'], true)) {
                 $q->orWhere('email', $login);
                 if (preg_match('/\A\d{10,15}\z/', $login)) $q->orWhere('phone', $login);
             }
@@ -148,6 +150,23 @@ class AdminAccountsController extends Controller
         if (!is_array($body) || ($body['confirm'] ?? null) !== true) {
             throw ValidationException::withMessages(['confirm' => 'Konfirmasi harus berupa boolean true pada JSON.']);
         }
+        if ($role === 'guru') {
+            $expected = $body['current_username'] ?? null;
+            if (! is_string($expected) || trim($expected) === '') {
+                throw ValidationException::withMessages(['current_username' => 'Konfirmasikan nama pengguna Guru.']);
+            }
+            $temporary = DB::transaction(function () use ($id, $expected) {
+                $account = $this->accounts('guru')->lockForUpdate()->findOrFail($id);
+                $account->setRelation('role', $account->role()->lockForUpdate()->first());
+                abort_unless($account->isGuru(), 404);
+                abort_unless($account->username === $expected, 409, 'Identitas berubah. Muat ulang daftar akun.');
+                $this->ensureUnique($account, 'guru', $expected);
+
+                return app(TeacherAccountReset::class)->reset($account);
+            }, 3);
+
+            return $this->temporaryPasswordResponse($temporary);
+        }
         $temporary = bin2hex(random_bytes(24));
         $hash = Hash::make($temporary);
         DB::transaction(function () use ($role, $id, $hash) {
@@ -169,6 +188,11 @@ class AdminAccountsController extends Controller
                 if ($ids) $account->tokens()->whereIn('id', $ids)->delete();
             });
         }, 3);
+        return $this->temporaryPasswordResponse($temporary);
+    }
+
+    private function temporaryPasswordResponse(string $temporary)
+    {
         return response()->json(['data' => ['temporary_password' => $temporary]])->header('Cache-Control', 'private, no-store');
     }
 }

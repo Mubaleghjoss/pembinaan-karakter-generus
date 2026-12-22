@@ -7,6 +7,8 @@
     #academic-monitor section { scroll-margin-top:6rem }
     #academic-monitor summary { cursor:pointer; padding:.5rem 0 }
     #academic-monitor .exports { display:flex; flex-wrap:wrap; gap:1rem; padding:.75rem 0 }
+    #academic-monitor .pkg-cards-mobile { overflow-wrap:anywhere }
+    #academic-monitor .pkg-cards-mobile dd { white-space:pre-line }
     @media screen and (max-width:640px) {
         #academic-monitor form, #academic-monitor .exports { display:grid; grid-template-columns:minmax(0,1fr) }
         #academic-monitor nav { display:grid; grid-template-columns:1fr 1fr }
@@ -17,6 +19,8 @@
         body *:has(#academic-monitor), html, body { display:block !important; margin:0 !important; padding:0 !important; height:auto !important; overflow:visible !important; width:100% !important }
         body *:not(:has(#academic-monitor)):not(#academic-monitor):not(#academic-monitor *), #academic-monitor .controls { display:none !important }
         #academic-monitor, #academic-monitor * { background:white !important; color:black !important; overflow:visible !important; box-shadow:none !important; font-size:9pt; line-height:1.35 }
+        #academic-monitor .pkg-cards-mobile { display:none !important }
+        #academic-monitor .pkg-table-desktop { display:block !important }
         #academic-monitor table { min-width:0 !important; table-layout:fixed }
         #academic-monitor tr { break-inside:avoid }
         #academic-monitor h2 { break-after:avoid }
@@ -25,6 +29,9 @@
 @endpush
 @section('content')
 @php
+    $formatCell = fn($key, $first, $cell) => $first && in_array($key, ['sessions', 'attendance'], true)
+        ? \Carbon\Carbon::parse(substr($cell, 0, 10))->locale('id')->translatedFormat('j M Y').substr($cell, 10)
+        : $cell;
     $notes = [
         'sessions'=>'Jurnal menunjukkan status sesi. Persentase berlaku per kelas dan pos. Tanda — berarti data belum ada. Latihan boleh tanpa target baru. Saran tidak mengubah jadwal.',
         'teachers'=>'Semua peran dihitung kecuali tugas yang ditolak. Waktu bersamaan dihitung sekali. Menit aktual dihitung dari presensi masuk dan keluar dalam sesi, bukan lama mengajar. Tanda — bukan berarti absen.',
@@ -75,16 +82,29 @@
             </details>
             <p class="print-note">{{ $notes[$key] }}</p>
             @if($rows)
-                <div class="overflow-x-auto" tabindex="0" role="region" aria-label="{{ $title }}">
+                <ul class="pkg-cards-mobile space-y-3 text-sm" role="list">
+                    @foreach($rows as $row)
+                        <li class="pkg-card-soft p-3">
+                            <dl>
+                                @foreach($row['cells'] as $cell)
+                                    @php($cell = $formatCell($key, $loop->first, $cell))
+                                    <div class="py-2 {{ $loop->first ? '' : 'border-t' }}">
+                                        <dt class="font-semibold">{{ $head[$loop->index] }}</dt>
+                                        <dd>@if($loop->first && isset($row['url']))<a class="block py-3" href="{{ $row['url'] }}">{{ $cell }}</a>@else{{ $cell }}@endif</dd>
+                                    </div>
+                                @endforeach
+                            </dl>
+                        </li>
+                    @endforeach
+                </ul>
+                <div class="pkg-table-desktop overflow-x-auto" tabindex="0" role="region" aria-label="{{ $title }}">
                     <table class="w-full text-sm" style="min-width:{{ count($head) * 8 }}rem">
                         <thead><tr>@foreach($head as $column)<th scope="col">{{ $column }}</th>@endforeach</tr></thead>
                         <tbody>
                             @foreach($rows as $row)
                                 <tr>
                                     @foreach($row['cells'] as $cell)
-                                        @if($loop->first && in_array($key, ['sessions', 'attendance'], true))
-                                            @php($cell = \Carbon\Carbon::parse(substr($cell, 0, 10))->locale('id')->translatedFormat('j M Y').substr($cell, 10))
-                                        @endif
+                                        @php($cell = $formatCell($key, $loop->first, $cell))
                                         <td>@if($loop->first && isset($row['url']))<a href="{{ $row['url'] }}">{{ $cell }}</a>@else{{ $cell }}@endif</td>
                                     @endforeach
                                 </tr>
