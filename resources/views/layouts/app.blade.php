@@ -187,10 +187,13 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                         $adminToolsGroupVisible = auth()->user()->isAdmin()
                             || auth()->user()->hasPamongMenuAccess('teacher_scheduling')
                             || auth()->user()->hasPamongMenuAccess('export');
+                        $academicItems = auth()->user()->isAdmin()
+                            ? app(\App\Support\OperationalMobileNavigation::class)->academicItems(request(), $appSidebarPendingJournalCount ?? 0)
+                            : [];
+                        $academicActive = collect($academicItems)->contains('active', true);
                         $adminToolsGroupActive = request()->routeIs('settings.*')
-                            || request()->routeIs('users.*')
                             || request()->routeIs('pamong.*')
-                            || request()->routeIs('teacher-planning.*')
+                            || (! $academicItems && request()->routeIs('teacher-planning.*'))
                             || request()->routeIs('admin.staging-apk')
                             || request()->routeIs('admin.data-pull.*')
                             || request()->routeIs('admin.generus-registration.*')
@@ -212,8 +215,8 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                             || auth()->user()->hasPamongMenuAccess('group_chat')
                             || auth()->user()->hasPamongMenuAccess('catatan_rapat');
                         $contentGroupActive = request()->routeIs('berita.*')
-                            || request()->routeIs('materi.*')
-                            || request()->routeIs('materi-rpp-journals.*')
+                            || request()->routeIs('presentations.*')
+                            || (! $academicItems && request()->routeIs('materi.*', 'materi-rpp-journals.*'))
                             || request()->routeIs('pamong.chat.*')
                             || request()->routeIs('group-chat.*')
                             || request()->routeIs('catatan-rapat.*');
@@ -234,6 +237,26 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                     </a>
                     @endif
                     
+                    @if($academicItems)
+                    <div x-data="{ open: {{ $academicActive ? 'true' : 'false' }} }" class="space-y-1">
+                        <button type="button" @click="open = !open" :aria-expanded="open" class="nav-item flex w-full items-center rounded-lg px-3 py-2.5 text-sm font-medium {{ $academicActive ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700' }}">
+                            <svg class="nav-icon w-5 h-5 mr-3 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linejoin="round" stroke-width="2" d="M2 9l10-5 10 5-10 5-10-5zm4 2v6l6 3 6-3v-6M22 9v8"/></svg>
+                            <span class="nav-text">Akademik</span>
+                            <span class="nav-text ml-auto" aria-hidden="true" x-text="open ? '−' : '+'"></span>
+                        </button>
+                        <div x-show="open" x-transition x-cloak class="space-y-1 pl-3">
+                            @foreach($academicItems as $item)
+                                <a href="{{ $item['url'] }}" class="nav-item flex items-center rounded-lg px-3 py-2 text-sm font-medium {{ $item['active'] ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300' : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700' }}">
+                                    <span class="nav-text">{{ $item['label'] }}</span>
+                                    @if($item['badge'] > 0)
+                                        <span class="ml-auto rounded-full bg-amber-500 px-2 text-xs text-white">{{ $item['badge'] > 99 ? '99+' : $item['badge'] }}</span>
+                                    @endif
+                                </a>
+                            @endforeach
+                        </div>
+                    </div>
+                    @endif
+
                     @if($peopleGroupVisible)
                     <!-- Data Peserta (Siswa, Orang Tua, Binaan, Pamong) -->
                     <div x-data="{ open: {{ $peopleGroupActive ? 'true' : 'false' }} }" class="space-y-1">
@@ -345,14 +368,16 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                             </a>
                             @endif
                             @if(auth()->user()->hasPamongMenuAccess('materi'))
+                            @if(! $academicItems)
                             <a href="{{ route('materi.index') }}" class="nav-item @if(request()->routeIs('materi.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Materi</span>
                             </a>
+                            @endif
                             <a href="{{ route('presentations.index') }}" class="nav-item @if(request()->routeIs('presentations.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Presentasi</span>
                             </a>
                             @endif
-                            @if(auth()->user()->isAdmin() || auth()->user()->isPengurusPkg() || auth()->user()->isTeacher())
+                            @if(! $academicItems && (auth()->user()->isPengurusPkg() || auth()->user()->isTeacher()))
                             <a href="{{ route('materi-rpp-journals.index') }}" class="nav-item @if(request()->routeIs('materi-rpp-journals.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Jurnal RPP</span>
                                 @if(($appSidebarPendingJournalCount ?? 0) > 0)
@@ -508,13 +533,13 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                             <svg class="h-4 w-4 transition-transform" :class="{ 'rotate-180': open }" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
                         </button>
                         <div x-show="open" x-transition x-cloak class="space-y-1 pl-3">
-                            @if(auth()->user()->hasPamongMenuAccess('teacher_scheduling'))
+                            @if(! $academicItems && auth()->user()->hasPamongMenuAccess('teacher_scheduling'))
                             <a href="{{ route('teacher-planning.index') }}" class="nav-item @if(request()->routeIs('teacher-planning.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Pendataan & Jadwal Guru</span>
                             </a>
                             @endif
                             @if(auth()->user()->isAdmin())
-                            <a href="{{ route('settings.index') }}" class="nav-item @if((request()->routeIs('settings.*') || request()->routeIs('users.*') || request()->routeIs('pamong.*')) && ! request()->routeIs('admin.generus-registration.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
+                            <a href="{{ route('settings.index') }}" class="nav-item @if((request()->routeIs('settings.*') || request()->routeIs('pamong.*')) && ! request()->routeIs('admin.generus-registration.*')) bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 @else text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 @endif flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors">
                                 <span class="nav-text">Pengaturan</span>
                             </a>
                             @if(\App\Support\StagingApkLinks::available(request()))
@@ -645,7 +670,7 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                 @endif
                 
                 <div class="p-4 lg:p-6">
-                    @if(request()->routeIs('dashboard') && (auth()->user()->isAdmin() || (auth()->user()->isTeacher() && app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal(auth()->user()))))
+                    @if(request()->routeIs('dashboard') && ! auth()->user()->isAdmin() && auth()->user()->isTeacher() && app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal(auth()->user()))
                         <a class="btn-primary mb-4" href="{{ route('staff.kbm.index') }}">KBM 2027 · Jadwal dan perkembangan</a>
                     @endif
                     @yield('content')

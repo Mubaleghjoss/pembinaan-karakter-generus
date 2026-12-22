@@ -1,6 +1,15 @@
 <section class="pkg-card space-y-2 p-4">
     <h2 class="font-bold">2. Pratinjau semester {{ $plan['semester'] }} · {{ $plan['status'] === 'published' ? 'Terbit' : 'Draf' }}</h2>
     <p>{{ count($teacherCounts) }} guru bertugas · {{ $assigned }} sesi terisi · {{ count($plan['sessions']) - $assigned }} sesi kosong</p>
+    @if($role === 'admin')
+        <nav aria-label="Alat akademik" class="flex flex-wrap gap-2">
+            <a class="btn-secondary" href="{{ route('academic.dashboard', $plan['status'] === 'draft' ? ['draft' => $plan['id']] : []) }}">Dashboard Akademik</a>
+            <a class="btn-secondary" href="{{ route('staff.kbm.rpp', $plan['id']) }}">RPP per pertemuan</a>
+            @if($plan['status'] === 'draft')
+                <a class="btn-primary" href="{{ route('staff.kbm.balance', $plan['id']) }}">Matriks & pemerataan guru</a>
+            @endif
+        </nav>
+    @endif
     <p>Libur: {{ implode(', ', $plan['excluded_dates']) ?: 'Tidak ada' }}</p>
     @foreach($plan['groups'] ?? [] as $scope => $groups)
         <p>{{ $scope }}: {{ $groups }}</p>

@@ -18,6 +18,41 @@ class OperationalMobileNavigation
         'teacher_planning',
     ];
 
+    /** Shared by the admin sidebar and mobile menu. */
+    public function academicItems(Request $request, int $journalBadge = 0): array
+    {
+        $links = [
+            'academic_dashboard' => ['Dashboard Akademik', 'home', 'academic.dashboard', 'academic.dashboard'],
+            'kbm_wizard' => ['Susun Jadwal KBM', 'calendar', 'staff.kbm.wizard', ['staff.kbm.wizard', 'staff.kbm.review', 'staff.kbm.balance', 'staff.kbm.rpp']],
+            'kbm_schedule' => ['Jadwal KBM', 'calendar', 'staff.kbm.index', ['staff.kbm.index', 'staff.kbm.show']],
+            'teacher_planning' => ['Pendataan & Jadwal Guru', 'calendar', 'teacher-planning.index', 'teacher-planning.*'],
+            'substitutions' => ['Persetujuan Guru Pengganti', 'check', 'academic.substitutions', 'academic.substitutions*'],
+            'curriculum' => ['Target Kurikulum', 'book', 'materi-targets.index', 'materi-targets.*'],
+            'materials' => ['Materi', 'book', 'materi.index', 'materi.*'],
+            'teacher_materials' => ['Materi Guru', 'book', 'teacher-materials.index', 'teacher-materials.*'],
+            'rpp_journals' => ['Jurnal RPP', 'journal', 'materi-rpp-journals.index', 'materi-rpp-journals.*'],
+            'kbm_attendance' => ['Presensi KBM', 'attendance', 'staff.kbm.attendance', 'staff.kbm.attendance*'],
+            'academic_monitor' => ['Monitoring & Ekspor', 'report', 'academic.monitor', 'academic.monitor*'],
+            'kbm_report' => ['Laporan KBM', 'report', 'staff.kbm.report', 'staff.kbm.report'],
+            'admin_accounts' => ['Akun Admin', 'users', 'users.index', 'users.*'],
+        ];
+
+        $items = [];
+        foreach ($links as $key => [$label, $icon, $route, $patterns]) {
+            if (! \Illuminate\Support\Facades\Route::has($route)) {
+                continue;
+            }
+            $items[$key] = [
+                'key' => $key, 'section' => 'Akademik', 'label' => $label, 'icon' => $icon,
+                'url' => route($route, $key === 'admin_accounts' ? ['role' => 'admin'] : []),
+                'active' => $request->routeIs(...(array) $patterns),
+                'badge' => $key === 'rpp_journals' ? $journalBadge : 0,
+            ];
+        }
+
+        return $items;
+    }
+
     /**
      * Build a mobile navigation payload without running database queries.
      *
@@ -89,6 +124,10 @@ class OperationalMobileNavigation
         $add('Data Utama', 'classes', 'Binaan Pamong', 'database', route('kelas.index'), $request->routeIs('kelas.*'), $can('siswa'));
         $add('Data Utama', 'export', 'Ekspor Data', 'export', route('export.index'), $request->routeIs('export.*'), $can('export'));
 
+        if ($isAdmin) {
+            $items += $this->academicItems($request, $journalBadge);
+        }
+
         $add('Presensi', 'attendance', 'Presensi Siswa', 'attendance', route('presensi.index'), $request->routeIs('presensi.index') && $request->query('tab') !== 'input', $canGeneralAttendance);
         $add(
             'Presensi',
@@ -106,7 +145,7 @@ class OperationalMobileNavigation
         $add('Presensi', 'calendar', 'Kalender', 'calendar', route('calendar.index'), $request->routeIs('calendar.*'), $canCalendar);
 
         $add('Konten & Komunikasi', 'news', 'Berita', 'news', route('berita.index'), $request->routeIs('berita.*'), $can('berita'));
-        $add('Konten & Komunikasi', 'materials', 'Materi', 'book', route('materi.index'), $request->routeIs('materi.*'), $can('materi'));
+        $add('Konten & Komunikasi', 'materials', 'Materi', 'book', route('materi.index'), $request->routeIs('materi.*'), ! $isAdmin && $can('materi'));
         $add('Konten & Komunikasi', 'presentations', 'Presentasi', 'presentation', route('presentations.index'), $request->routeIs('presentations.*'), $can('materi'));
         $add(
             'Konten & Komunikasi',
@@ -115,7 +154,7 @@ class OperationalMobileNavigation
             'journal',
             route('materi-rpp-journals.index'),
             $request->routeIs('materi-rpp-journals.*'),
-            $canJournal,
+            ! $isAdmin && $canJournal,
             $journalBadge
         );
         $add('Konten & Komunikasi', 'chat', 'Chat', 'chat', route('pamong.chat.index'), $request->routeIs('pamong.chat.*'), $can('chat'), $chatBadge);
@@ -161,8 +200,8 @@ class OperationalMobileNavigation
         $add('Gamifikasi', 'boss_battle', 'Boss Online', 'game', route('admin.boss.index'), $request->routeIs('admin.boss.*'), $isAdmin);
         $add('Gamifikasi', 'karakter_luhur', 'Bank 29 Karakter', 'book', route('admin.karakter-luhur.index'), $request->routeIs('admin.karakter-luhur.*'), $isAdmin);
 
-        $add('Administrasi', 'teacher_planning', 'Pendataan & Jadwal Guru', 'calendar', route('teacher-planning.index'), $request->routeIs('teacher-planning.*'), $can('teacher_scheduling'));
-        $add('Administrasi', 'settings', 'Pengaturan', 'settings', route('settings.index'), $request->routeIs('settings.*') || $request->routeIs('users.*'), $isAdmin);
+        $add('Administrasi', 'teacher_planning', 'Pendataan & Jadwal Guru', 'calendar', route('teacher-planning.index'), $request->routeIs('teacher-planning.*'), ! $isAdmin && $can('teacher_scheduling'));
+        $add('Administrasi', 'settings', 'Pengaturan', 'settings', route('settings.index'), $request->routeIs('settings.*'), $isAdmin);
         $add('Administrasi', 'staging_apk', 'Tautan APK Staging', 'database', route('admin.staging-apk'), $request->routeIs('admin.staging-apk'), $isAdmin && StagingApkLinks::available($request));
         $add('Administrasi', 'data_pull', 'Tarik Data', 'database', route('admin.data-pull.index'), $request->routeIs('admin.data-pull.*'), $isAdmin);
         $add('Administrasi', 'certificate', 'Sertifikat Level', 'card', route('admin.certificate.settings', 1), $request->routeIs('admin.certificate.*'), $isAdmin);
@@ -275,6 +314,9 @@ class OperationalMobileNavigation
             'point_transactions',
             'rpg',
             'teacher_planning',
+            'academic_dashboard',
+            'academic_monitor',
+            'kbm_schedule',
             'settings',
             'data_pull',
             'certificate',

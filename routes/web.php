@@ -1359,6 +1359,20 @@ Route::middleware('auth')->group(function () {
     Route::delete('/persiapan-acara/{persiapanAcara}', [PersiapanAcaraController::class, 'destroy'])->name('persiapan-acara.destroy');
 });
 
+Route::middleware(['auth:web', 'admin.only'])->group(function () {
+    Route::get('/akademik', [\App\Http\Controllers\AcademicDashboardController::class, 'index'])->name('academic.dashboard');
+    Route::get('/akademik/monitor', [\App\Http\Controllers\AcademicMonitorController::class, 'index'])->name('academic.monitor');
+    Route::get('/akademik/pengganti', [\App\Http\Controllers\AcademicSubstitutionController::class, 'index'])->name('academic.substitutions');
+    Route::post('/akademik/pengganti/{teacherScheduleRequest}/terapkan', [\App\Http\Controllers\AcademicSubstitutionController::class, 'apply'])
+        ->middleware('throttle:12,1')->name('academic.substitutions.apply');
+    Route::get('/kbm/rencana/{id}/rpp', [\App\Http\Controllers\AcademicRppController::class, 'index'])
+        ->whereUuid('id')->name('staff.kbm.rpp');
+    Route::get('/kbm/rencana/{id}/beban', [\App\Http\Controllers\AcademicBalanceController::class, 'index'])
+        ->whereUuid('id')->name('staff.kbm.balance');
+    Route::post('/kbm/rencana/{id}/beban', [\App\Http\Controllers\AcademicBalanceController::class, 'apply'])
+        ->whereUuid('id')->middleware('throttle:10,1')->name('staff.kbm.balance.apply');
+});
+
 foreach (['siswa' => ['auth.siswa'], 'guru' => ['auth:web', 'guru.profile', 'guru.password'], 'staff' => ['auth:web']] as $portal => $guards) {
     Route::prefix(($portal === 'staff' ? '' : $portal.'/').'kbm')
         ->name($portal.'.kbm.')->middleware([...$guards, 'sanitize'])

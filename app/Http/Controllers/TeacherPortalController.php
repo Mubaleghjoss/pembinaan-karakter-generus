@@ -372,7 +372,7 @@ class TeacherPortalController extends Controller
             ->with([
                 'session.period',
                 'session.materials',
-                'requests' => fn ($query) => $query->latest(),
+                'requests' => fn ($query) => $query->where('teacher_profile_id', $profile->id)->latest(),
             ]);
     }
 
@@ -384,7 +384,7 @@ class TeacherPortalController extends Controller
         $assignment->loadMissing([
             'session.materials',
             'session.period',
-            'requests' => fn ($query) => $query->latest(),
+            'requests' => fn ($query) => $query->where('teacher_profile_id', $profile->id)->latest(),
         ]);
         abort_unless($assignment->session?->period?->status === 'published', 404);
 
