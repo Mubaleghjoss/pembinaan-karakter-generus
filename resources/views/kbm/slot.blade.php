@@ -1,29 +1,34 @@
 <div class="space-y-2">
-    <h3 class="font-bold">{{ $row['date'] }} · {{ strtoupper($row['rombel']) }} · {{ $row['start_time'] }}–{{ $row['end_time'] }}</h3>
-    <p>{{ $row['teacher'] ?? 'Guru belum tersedia' }}</p>
+    @if($section !== 'review')
+        <h3 class="font-bold">{{ \Illuminate\Support\Carbon::parse($row['date'])->locale('id')->isoFormat('D MMMM YYYY') }} · {{ strtoupper($row['rombel']) }} · {{ $row['start_time'] }}–{{ $row['end_time'] }}</h3>
+        <p>{{ $row['teacher'] ?? 'Guru belum tersedia' }}</p>
+    @elseif($editing)
+        @include('kbm.plotting', ['session' => $row])
+    @endif
     @isset($row['room'])
         <p>Ruang: {{ $row['room']['name'] }} · kapasitas efektif {{ $row['room']['capacity'] }}</p>
     @endisset
     @if($section === 'review' && !empty($plan['rooms']) && $row['editable'])
-        <form method="post" action="{{ route('staff.kbm.draft') }}">
+        <details><summary class="font-semibold">Penempatan ruang</summary>
+        <form class="kb-fields" method="post" action="{{ route('staff.kbm.draft') }}">
             @csrf
             <input type="hidden" name="from_draft" value="{{ $plan['id'] }}">
             <input type="hidden" name="room[slot]" value="{{ $row['slot'] }}">
-            <label>Penempatan ruang<select class="pkg-field" name="room[name]">
+            <label>Pilih ruang<select class="pkg-field" name="room[name]">
                 <option value="">Saran otomatis</option>
                 @foreach($plan['rooms'] as $space)
                     <option @selected(($plan['room_locks'][$row['slot']] ?? null) === $space['name']) value="{{ $space['name'] }}">{{ $space['name'] }} ({{ $space['capacity'] }})</option>
                 @endforeach
             </select></label>
-            <button class="btn-secondary">Terapkan ke draf baru</button>
-        </form>
+            <button class="btn-secondary">Simpan ruang</button>
+        </form></details>
     @endif
     @isset($row['headcount'])
-        <p>Siswa aktif: {{ $row['headcount'] }} / {{ $row['room']['capacity'] ?? $plan['capacity'] ?? 'ruang belum tersedia' }}</p>
-        @if($row['merge_with'])<p>Saran: gabung dengan {{ $row['merge_with'] }}. Atur ulang rombel di draf baru dan periksa kembali.</p>@endif
+        <p>Siswa aktif: {{ $row['headcount'] }} @if(!isset($row['room'])) · {{ isset($plan['capacity']) ? 'Kapasitas '.$plan['capacity'] : 'Ruang belum ditentukan' }} @endif</p>
+        @if(!empty($row['merge_with']))<p>Saran: gabung dengan {{ $row['merge_with'] }}. Atur ulang rombel di draf baru dan periksa kembali.</p>@endif
     @endisset
     @if($section === 'review' && isset($plan['pins'][$row['slot']]))
-        <p>Guru dikunci · {{ substr($plan['pins'][$row['slot']],0,6) }}</p>
+        <p>Penugasan guru dikunci.</p>
     @endif
     @if(!empty($row['positions']))
         <div class="grid grid-cols-3 gap-1 text-sm">
@@ -44,18 +49,23 @@
     @if($section === 'calendar' && ! $shared)
         <a class="btn-secondary" href="{{ route($base.'show', $row['id']) }}">Buka sesi</a>
     @elseif($section !== 'calendar')
-        <ul class="space-y-1 text-sm">
-            @forelse($row['targets'] as $unit)
-                <li @if(!empty($unit['first_occurrence'])) id="target-{{ $unit['key'] }}" class="scroll-mt-24" @endif>{{ strtoupper(str_replace('_', ' ', $unit['grade'])) }} · {{ $labels[$unit['pos'] ?? ''] ?? 'Referensi' }} · {{ \App\Services\KbmEvidence::display($unit['title']) }}: {{ \App\Services\KbmEvidence::display((string)$unit['unit']) }}
+        @forelse(collect($row['targets'])->groupBy('grade') as $grade => $targets)
+            <details @if($section !== 'review') open @endif>
+                <summary class="font-bold">Materi {{ strtoupper(str_replace('_', ' ', $grade)) }} · {{ count($targets) }} target</summary>
+                <ul class="text-sm">
+                @foreach($targets as $unit)
+                <li class="kb-topic" @if(!empty($unit['first_occurrence'])) id="target-{{ $unit['key'] }}" @endif>
+                    <strong>{{ $labels[$unit['pos'] ?? ''] ?? 'Referensi' }} · {{ \App\Services\KbmEvidence::display($unit['title']) }}</strong>
+                    <p>{{ \App\Services\KbmEvidence::display((string)$unit['unit']) }}</p>
+                    @isset($unit['portion'])
+                        <p>Porsi pertemuan: {{ $unit['portion'][1] - $unit['portion'][0] }} dari {{ $unit['portion'][2] }}</p>
+                    @endisset
                     @isset($unit['reference'])
                         <p>Rujukan manual (belum diverifikasi): {{ $unit['reference']['source'] }} · {{ $unit['reference']['context'] }} · {{ $unit['reference']['type'] }} {{ $unit['reference']['from'] }}–{{ $unit['reference']['to'] }}</p>
                     @endisset
                     @if($section === 'review' && $plan['status'] === 'draft' && !empty($unit['first_occurrence']))
                         @include('kbm.reference', ['ref'=>$unit['reference'] ?? []])
                     @endif
-                    @isset($unit['portion'])
-                        (porsi {{ $unit['portion'][1] - $unit['portion'][0] }}/{{ $unit['portion'][2] }})
-                    @endisset
                     @if($section === 'review' && isset($unit['locked_from']))
                         <span>Dikunci dari {{ $unit['locked_from'] }}</span>
                     @endif
@@ -72,9 +82,11 @@
                         </details>
                     @endif
                 </li>
-            @empty
-                <li>Belum ada target materi.</li>
-            @endforelse
-        </ul>
+                @endforeach
+                </ul>
+            </details>
+        @empty
+            <p>Belum ada target materi.</p>
+        @endforelse
     @endif
 </div>

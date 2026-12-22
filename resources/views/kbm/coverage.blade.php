@@ -2,15 +2,23 @@
     <h3 class="font-bold">Cakupan kurikulum · {{ $coverage['meeting_days'] }} hari belajar</h3>
     <p>{{ $coverage['schedule_ready'] ? 'Jadwal tersusun saat pratinjau dibuat.' : 'Jadwal belum siap. Periksa kendala di bawah.' }}
         {{ $coverage['needs_review'] ? 'Tinjau catatan materi per kelas.' : 'Tidak ada catatan struktur materi.' }}</p>
-    <p>Terisi/tersedia dihitung per kelas asal dan pos, bukan jumlah rombel. Beberapa bagian bisa berbagi satu pertemuan. Pertemuan tanpa target dapat dipakai untuk latihan.</p>
+    <details>
+        <summary class="cursor-pointer underline">Cara membaca cakupan</summary>
+        <p>Terisi/tersedia dihitung per kelas asal dan pos, bukan jumlah rombel. Beberapa bagian bisa berbagi satu pertemuan. Pertemuan tanpa target dapat dipakai untuk latihan.</p>
+    </details>
     <p>Rujukan manual belum diverifikasi. Jeda atau pengulangan bisa disengaja. Cocokkan dengan sumber asli sebelum mengubah draf; bila belum ada sumber, biarkan kosong.</p>
-    <a class="btn-secondary" href="{{ route('materi-targets.index') }}">Periksa target aktif, kelas dan semester</a>
+    <a class="inline-block underline" href="{{ route('materi-targets.index') }}">Periksa target aktif, kelas dan semester</a>
     @foreach($coverage['grades'] as $grade)
-        <h4 class="font-semibold">{{ strtoupper(str_replace('_', ' ', $grade['grade'])) }}</h4>
+        @php($reviewCount = collect($grade['positions'])->filter(fn ($pos) => !$pos['meetings'] || !$pos['targets'] || $pos['requires_sharing'] || $pos['issues'])->count())
+        <details class="pkg-card space-y-2 p-3" @if($reviewCount) open @endif>
+            <summary class="cursor-pointer font-semibold">
+                {{ strtoupper(str_replace('_', ' ', $grade['grade'])) }} · {{ $reviewCount ? $reviewCount.' pos perlu ditinjau' : 'Lihat rincian pos' }}
+            </summary>
         <div class="grid gap-2 lg:grid-cols-3">
             @foreach($grade['positions'] as $position)
-                <div class="pkg-card p-2 text-sm">
-                    <strong>{{ $labels[$position['pos']] }}</strong> · {{ $position['assigned_meetings'] }}/{{ $position['meetings'] }} pertemuan · {{ $position['minutes'] }} menit tersedia
+                <div class="pkg-card-soft min-w-0 space-y-2 p-3 text-sm">
+                    <strong>{{ $labels[$position['pos']] }}</strong>
+                    <p>{{ $position['assigned_meetings'] }}/{{ $position['meetings'] }} pertemuan · {{ $position['minutes'] }} menit tersedia</p>
                     <p>{{ $position['targets'] }} target · {{ $position['parts'] }} bagian</p>
                     @if(!$position['meetings'])
                         <p>Belum ada alokasi. Periksa kalender semester.</p>
@@ -39,5 +47,6 @@
                 </div>
             @endforeach
         </div>
+        </details>
     @endforeach
 </section>

@@ -1,3 +1,6 @@
+@php
+    $reportDate = static fn ($date) => $date ? \Carbon\CarbonImmutable::parse($date)->locale('id')->translatedFormat('j M Y') : '—';
+@endphp
 <form class="pkg-filter-bar" method="get" action="{{ route($base.'report') }}">
     <div class="pkg-filter-grid">
         <label>Periode<select class="pkg-field" name="period">
@@ -7,21 +10,34 @@
         </select></label>
         <label>Tanggal acuan<input class="pkg-field" type="date" name="date" min="2027-01-01" max="2027-12-31" required value="{{ $filters['date'] }}"></label>
         <label>Kelas<select class="pkg-field" name="grade"><option value="">Semua kelas saya</option>
-            @foreach($report['grades'] as $item)<option @selected(($filters['grade'] ?? null)===$item['grade'])>{{ $item['grade'] }}</option>@endforeach
+            @foreach($report['grades'] as $item)
+                <option value="{{ $item['grade'] }}" @selected(($filters['grade'] ?? null)===$item['grade'])>{{ strtoupper(str_replace('_', ' ', $item['grade'])) }}</option>
+            @endforeach
         </select></label>
         <button class="btn-primary">Tampilkan</button>
     </div>
 </form>
 <section class="pkg-card space-y-3 p-4">
-    <h2 class="font-semibold">{{ $report['from'] }} sampai {{ $report['to'] }}</h2>
-    <p>Tugas adalah jadwal, bukan presensi. Menit-kelas paralel bukan jam guru. Tanpa pemetaan: {{ $report['unmapped'] }} sesi. Tanda - berarti bukti belum tersedia.</p>
-    <p>Penilaian hanya dari sesi selesai dalam periode. Pilih nama untuk rincian. Saran per {{ $report['as_of'] }}: rotasi untuk yang belum dinilai, remedial untuk nilai 1–2 (7 hari), Deres hafalan untuk nilai 3–5 (14 hari). Bukan keputusan kelulusan.</p>
-    <div class="flex flex-wrap gap-2">
-        @foreach(['pdf'=>'Unduh PDF','xlsx'=>'Unduh Excel'] as $format=>$label)
-            <a class="btn-secondary" href="{{ route($base.'report', $filters + ['format'=>$format]) }}">{{ $label }}</a>
-        @endforeach
-        @if(isset($filters['student']))<a class="btn-secondary" href="{{ route($base.'report', array_diff_key($filters, ['student'=>true])) }}">Semua siswa saya</a>@endif
-    </div>
+    <h2 class="font-semibold">{{ $reportDate($report['from']) }} sampai {{ $reportDate($report['to']) }}</h2>
+    <p>Penilaian hanya dari sesi selesai dalam periode. Tanpa pemetaan: {{ $report['unmapped'] }} sesi.</p>
+    @if(isset($filters['student']))
+        <a class="inline-block underline" href="{{ route($base.'report', array_diff_key($filters, ['student'=>true])) }}">Semua siswa saya</a>
+    @else
+        <p>Pilih nama pada tabel perkembangan siswa untuk melihat rincian.</p>
+    @endif
+    <details>
+        <summary class="cursor-pointer font-semibold">Cara membaca rekap dan saran</summary>
+        <p>Tugas adalah jadwal, bukan presensi. Menit-kelas paralel bukan jam guru. Tanda - berarti bukti belum tersedia.</p>
+        <p>Saran per {{ $reportDate($report['as_of']) }}: rotasi untuk yang belum dinilai, remedial untuk nilai 1–2 (7 hari), Deres hafalan untuk nilai 3–5 (14 hari). Bukan keputusan kelulusan.</p>
+    </details>
+    <details>
+        <summary class="cursor-pointer font-semibold">Unduh rekap</summary>
+        <div class="flex flex-wrap gap-3 py-2">
+            @foreach(['pdf'=>'Unduh PDF','xlsx'=>'Unduh Excel'] as $format=>$label)
+                <a class="btn-secondary" href="{{ route($base.'report', $filters + ['format'=>$format]) }}">{{ $label }}</a>
+            @endforeach
+        </div>
+    </details>
 </section>
 @if(!$report['grades'])<div class="pkg-empty-state">Belum ada sesi dalam cakupan Anda.</div>@endif
 @if($report['duties'])
@@ -56,7 +72,7 @@
 @if(isset($report['verified_context']))
 <section class="pkg-card space-y-3 p-4">
     <h2 class="font-semibold">Konteks terverifikasi · {{ $report['students'][0]['name'] }}</h2>
-    <p>Aktivitas semester hingga {{ $report['as_of'] }}. Bukan nilai, bukti penguasaan, atau bagian rapor.</p>
+    <p>Aktivitas semester hingga {{ $reportDate($report['as_of']) }}. Bukan nilai, bukti penguasaan, atau bagian rapor.</p>
     @if(empty($report['verified_context']['quran_days']) && empty($report['verified_context']['task_days']))
         <p class="pkg-empty-state">Belum ada bukti terverifikasi bertanggal yang tersedia.</p>
     @else
@@ -80,12 +96,14 @@
                     @endforeach
                 @endif
             </p>
-            @foreach($item['tasks'] as $task)<p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
+            @foreach($item['tasks'] as $task)<p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ $reportDate($task['due']) }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>@endforeach
         @endforeach
         @endforeach
         @if($card['status']==='verified')
             <a class="btn-secondary" href="{{ route($base.'report',$filters+['format'=>'rapor','version'=>$card['id']]) }}">Unduh PDF rapor terverifikasi</a>
             @if($role==='admin')
+                <details class="space-y-2">
+                <summary class="cursor-pointer font-semibold">Riwayat versi dan koreksi rapor</summary>
                 @foreach($card['history'] as $entry)
                     <p>Versi {{ $entry['version'] }} · {{ ['draft'=>'Draf','verified'=>'Terverifikasi','superseded'=>'Draf diganti'][$entry['status']] }} · {{ \App\Services\KbmEvidence::display($entry['reason'] ?? '') }}
                         @if($entry['status']==='verified')<a class="underline" href="{{ route($base.'report',$filters+['format'=>'rapor','version'=>$entry['id']]) }}">Unduh PDF</a>@endif
@@ -99,11 +117,15 @@
                     <label>Alasan koreksi<input class="pkg-field" required maxlength="500" name="reason"></label>
                     <button class="btn-secondary" name="action" value="correct">Susun draf koreksi dari bukti terkini</button>
                 </form>
+                </details>
             @endif
         @endif
     @else <p class="pkg-empty-state">Belum ada rapor yang tersedia.</p> @endif
     @if($role==='admin' && (!$card || $card['status']==='draft' || isset($card['correction'])))
-        <form method="post" action="{{ route('staff.kbm.rapor') }}">
+        <details class="space-y-2">
+        <summary class="cursor-pointer font-semibold">{{ $card ? 'Kelola dan terbitkan rapor' : 'Siapkan draf rapor' }}</summary>
+        @if($card)<p>Periksa nilai dan tugas di atas. Rapor akan dikunci setelah verifikasi.</p>@endif
+        <form class="flex flex-wrap gap-3" method="post" action="{{ route('staff.kbm.rapor') }}">
             @csrf
             <input type="hidden" name="student" value="{{ $report['students'][0]['student'] }}">
             <input type="hidden" name="date" value="{{ $report['from'] }}">
@@ -113,17 +135,22 @@
                 <button class="btn-primary" name="action" value="verify">Verifikasi dan kunci permanen (terbitkan)</button>
             @endif
         </form>
+        </details>
     @endif
 </section>
 @endif
 @foreach($tables as $title=>$table)
 <section class="pkg-card p-4">
     <h2 class="font-semibold mb-3">{{ $title }}</h2>
-    <div class="pkg-mobile-table overflow-x-auto"><table class="w-full text-sm text-left">
-        <thead><tr>@foreach($table['head'] as $label)<th class="p-2">{{ $label }}</th>@endforeach</tr></thead>
+    <div class="pkg-mobile-table overflow-x-auto" tabindex="0" role="region" aria-label="{{ $title }}"><table class="w-full text-sm text-left" aria-label="{{ $title }}">
+        <thead><tr>@foreach($table['head'] as $label)<th scope="col" class="p-2">{{ $label }}</th>@endforeach</tr></thead>
         <tbody>@foreach($table['body'] as $row)<tr>
             @foreach($row['cells'] as $value)<td class="p-2" data-label="{{ $table['head'][$loop->index] }}">
                 @if($loop->first && $row['student'])<a class="underline" href="{{ route($base.'report', ['student'=>$row['student']] + $filters) }}">{{ $value }}</a>
+                @elseif(in_array($table['head'][$loop->index], ['Kelas', 'Rombel'], true) && $value !== 'Total')
+                    {{ strtoupper(str_replace('_', ' ', $value)) }}
+                @elseif(in_array($table['head'][$loop->index], ['Awal', 'Akhir', 'Sesi nilai', 'Batas'], true) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $value))
+                    {{ $reportDate($value) }}
                 @else {{ $value }} @endif
             </td>@endforeach
         </tr>@endforeach</tbody>

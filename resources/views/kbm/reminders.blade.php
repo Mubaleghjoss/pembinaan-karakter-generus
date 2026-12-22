@@ -19,13 +19,17 @@
     </form>
     @forelse($reminders as $notice)
         <div class="pkg-card-soft p-3 space-y-2">
-            <p>{{ $notice['task'] ? 'Tugas' : 'Saran' }} · {{ $notice['name'] }} · {{ $notice['title'] }} · {{ $notice['label'] }} · {{ ['late'=>'Terlambat','today'=>'Jatuh tempo hari ini','upcoming'=>'Akan datang'][$notice['timing']] }} ({{ $notice['due'] }})</p>
+            <h3 class="font-semibold">{{ $notice['name'] }} · {{ $notice['title'] }}</h3>
+            <p>{{ $notice['task'] ? 'Tugas' : 'Saran' }} · {{ $notice['label'] }}</p>
+            <p>{{ ['late'=>'Terlambat','today'=>'Jatuh tempo hari ini','upcoming'=>'Akan datang'][$notice['timing']] }} · {{ \Carbon\CarbonImmutable::parse($notice['due'])->locale('id')->translatedFormat('j F Y') }}</p>
             @if($notice['scheduled'])<strong>Pengingat terjadwal hari ini</strong>@endif
             @if($notice['date'])
                 <a class="underline" href="{{ route($base.'report', ['student'=>$notice['student'],'date'=>$notice['date'],'period'=>'semester']) }}#langkah">Lihat langkah semester</a>
             @endif
-            @if($notice['date'])<p>Sesi {{ $notice['date'] }} @if($notice['contacted']) · Sudah didampingi Pamong @endif</p>@endif
+            @if($notice['date'])<p>Sesi {{ \Carbon\CarbonImmutable::parse($notice['date'])->locale('id')->translatedFormat('j F Y') }} @if($notice['contacted']) · Sudah didampingi Pamong @endif</p>@endif
             @if($notice['action'])
+                <details>
+                <summary class="cursor-pointer font-semibold">{{ $notice['action'] === 'complete' ? 'Konfirmasi penyelesaian tugas' : 'Catat pendampingan' }}</summary>
                 <form method="post" action="{{ route($base.($notice['action']==='complete' ? 'room' : 'contact'),$notice['lesson']) }}">
                     @csrf @method('PUT')
                     @foreach(['student','target','assessment','task'] as $key)
@@ -37,6 +41,7 @@
                         <button class="btn-secondary">Saya sudah mendampingi siswa</button>
                     @endif
                 </form>
+                </details>
             @endif
         </div>
     @empty

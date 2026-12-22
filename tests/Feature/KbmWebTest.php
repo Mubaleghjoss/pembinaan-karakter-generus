@@ -49,7 +49,9 @@ class KbmWebTest extends TestCase
         $url = $this->post('/kbm/rencana', $input)->assertRedirect()->headers->get('Location');
         $this->get($url)->assertOk()->assertSee('K7-8-9-10-11-12')->assertSee('Aula Barat')->assertSee('Penempatan ruang')->assertSee('Ganti atau kunci guru')
             ->assertSee('Cakupan kurikulum')->assertSee('Jadwal belum siap')->assertSee('Rujukan manual belum diverifikasi')
-            ->assertDontSee('Terbitkan jadwal');
+            ->assertSee('kendala jadwal')->assertSee('Guru belum ditugaskan')->assertSee('Tambah guru')
+            ->assertSee('Pilih bulan, lalu buka satu sesi')->assertSee('Januari 2027')
+            ->assertDontSee('2027-01-01 k7-8-9: guru')->assertDontSee('Terbitkan jadwal');
         $next = $this->post('/kbm/rencana', ['from_draft'=>basename($url)])->assertRedirect()->headers->get('Location');
         $this->assertNotSame($url, $next);
         $this->get($next)->assertOk()->assertSee('K7-8-9-10-11-12');

@@ -10,7 +10,7 @@
             <p class="pkg-page-subheading">Kelola kesediaan MT/MS, pemerataan tugas, konfirmasi, dan jadwal bulanan.</p>
         </div>
         <div class="pkg-page-actions">
-            <a href="#akun-guru" class="btn-secondary">Akun Guru</a>
+            <a href="#akun-guru" class="py-2 text-sm font-semibold text-emerald-700 underline underline-offset-4 dark:text-emerald-300">Data &amp; Akun Guru</a>
             <a href="{{ route('public.teacher-availability.index') }}" target="_blank" rel="noopener" class="btn-secondary">Buka Formulir</a>
         </div>
     </header>
@@ -35,19 +35,20 @@
         @endphp
         <div class="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
             <p class="font-black">Kredensial awal {{ $credentials['name'] }}</p>
-            <p class="mt-1 text-sm">Password hanya ditampilkan sekali. Guru wajib menggantinya saat login pertama.</p>
+            <p class="mt-1 text-sm">Kata sandi hanya ditampilkan sekali. Guru wajib menggantinya saat pertama kali masuk.</p>
             <dl class="mt-3 grid gap-2 sm:grid-cols-2">
-                <div class="rounded-lg bg-white/80 p-3 dark:bg-slate-950/50"><dt class="text-xs font-bold uppercase tracking-wide">Username</dt><dd class="mt-1 select-all font-mono text-lg font-black">{{ $credentials['username'] }}</dd></div>
-                <div class="rounded-lg bg-white/80 p-3 dark:bg-slate-950/50"><dt class="text-xs font-bold uppercase tracking-wide">Password</dt><dd class="mt-1 select-all font-mono text-lg font-black">{{ $credentials['password'] }}</dd></div>
+                <div class="rounded-lg bg-white/80 p-3 dark:bg-slate-950/50"><dt class="text-xs font-bold uppercase tracking-wide">Nama pengguna</dt><dd class="mt-1 select-all font-mono text-lg font-black">{{ $credentials['username'] }}</dd></div>
+                <div class="rounded-lg bg-white/80 p-3 dark:bg-slate-950/50"><dt class="text-xs font-bold uppercase tracking-wide">Kata sandi</dt><dd class="mt-1 select-all font-mono text-lg font-black">{{ $credentials['password'] }}</dd></div>
             </dl>
         </div>
     @endif
 
-    <nav aria-label="Pintasan jadwal web" class="grid gap-3 sm:grid-cols-3">
+    <nav aria-label="Pintasan jadwal guru" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         @foreach([
-            ['#rencana-jadwal-kbm', 'Rencana jadwal KBM', 'Pilih bulan dan buat jadwal web'],
-            ['#plotting-guru', 'Plotting guru', 'Atur pengajar utama dan cadangan per sesi'],
-            [route('teacher-materials.index'), 'Materi', 'Buka Pustaka Materi'],
+            ['#slot-mingguan', 'Kelas & ruang', 'Atur rombel, waktu, dan lokasi belajar'],
+            ['#rencana-jadwal-kbm', 'Rencana jadwal KBM', 'Pilih bulan dan buat jadwal'],
+            ['#plotting-guru', 'Penugasan guru', 'Pilih pengajar utama dan cadangan'],
+            [route('teacher-materials.index'), 'Pustaka Materi', 'Kelola bahan ajar per rombel'],
         ] as [$href, $title, $description])
             <a href="{{ $href }}" class="pkg-card flex items-center justify-between gap-3 p-4 transition hover:border-emerald-400 hover:shadow-md focus-visible:ring-2 focus-visible:ring-emerald-500">
                 <span>
@@ -59,7 +60,7 @@
         @endforeach
     </nav>
 
-    <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-5" aria-label="Ringkasan pengisi formulir guru">
+    <section class="grid grid-cols-2 gap-3 xl:grid-cols-5" aria-label="Ringkasan pengisi formulir guru">
         @foreach([
             ['Total Pengisi', $stats['total'], null, null],
             ['Siap Dijadwalkan', $stats['eligible'], 'status', 'eligible'],
@@ -78,9 +79,9 @@
                 ]));
             @endphp
             <a href="{{ $statUrl }}#data-kesediaan"
-               class="pkg-card group p-4 transition hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md {{ $isActiveStat ? 'ring-2 ring-emerald-500/60' : '' }}">
+               class="pkg-card group first:col-span-2 xl:first:col-span-1 p-3 sm:p-4 transition hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md {{ $isActiveStat ? 'ring-2 ring-emerald-500/60' : '' }}">
                 <p class="text-sm text-gray-500 group-hover:text-emerald-700 dark:text-gray-400 dark:group-hover:text-emerald-300">{{ $label }}</p>
-                <div class="mt-2 flex items-end justify-between gap-3">
+                <div class="mt-2 flex flex-wrap items-end justify-between gap-2">
                     <p class="text-2xl font-black text-gray-900 dark:text-white">{{ $value }}</p>
                     <span class="text-xs font-bold text-emerald-600 dark:text-emerald-400">Lihat nama</span>
                 </div>
@@ -92,7 +93,7 @@
         <div class="flex flex-wrap items-start justify-between gap-4">
             <div>
                 <h2 class="text-lg font-black text-gray-900 dark:text-white">Analisis Pengisi Formulir</h2>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Klik kategori untuk melihat siapa saja yang termasuk di dalamnya.</p>
+                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Pilih kategori untuk menyaring daftar guru dan akun.</p>
             </div>
             <div class="flex flex-wrap gap-2 text-xs">
                 <span class="rounded-full bg-amber-100 px-3 py-1.5 font-bold text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">Konfirmasi H-3: {{ $confirmationDue }}</span>
@@ -100,7 +101,9 @@
             </div>
         </div>
 
-        <div class="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <details class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700" @if($activeProfileFilter) open @endif>
+            <summary class="cursor-pointer py-1 text-sm font-bold text-emerald-700 dark:text-emerald-300">Filter berdasarkan kelompok, kesediaan, rombel, malam, atau materi</summary>
+        <div class="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             @foreach([
                 ['title' => 'Berdasarkan Kelompok', 'type' => 'group', 'items' => $groupStats],
                 ['title' => 'Jenis Kesediaan', 'type' => 'role', 'items' => $roleStats],
@@ -133,9 +136,10 @@
                 </article>
             @endforeach
         </div>
+        </details>
     </section>
 
-    <div class="grid gap-6 xl:grid-cols-2">
+    <div class="grid items-start gap-4 xl:grid-cols-2">
         @if(auth()->user()->isAdmin())
         <details class="pkg-panel p-5" @if(! $invite) open @endif>
             <summary class="cursor-pointer text-lg font-bold text-gray-900 dark:text-white">Kode Akses Formulir</summary>
@@ -186,22 +190,22 @@
         </details>
         @endif
 
-        <details class="pkg-panel p-5" @if($templates->isEmpty()) open @endif>
+        <details id="slot-mingguan" class="pkg-panel scroll-mt-24 p-5" @if(! $hasActiveTemplates) open @endif>
             <summary class="cursor-pointer text-lg font-bold text-gray-900 dark:text-white">Template Slot Mingguan</summary>
-            <p class="mt-3 text-sm leading-6 text-gray-500 dark:text-gray-400">Generator jadwal hanya memakai template aktif. Tambahkan kombinasi malam dan rombel yang memang akan belajar, misalnya Senin malam untuk SMP.</p>
+            <p class="mt-3 text-sm leading-6 text-gray-500 dark:text-gray-400">Pilih rombel, malam, dan jam belajar. Isi ruang atau lokasi jika sudah diketahui. Hanya slot aktif yang digunakan untuk membuat jadwal.</p>
             <form method="POST" action="{{ route('teacher-planning.templates.store') }}" class="mt-5 grid gap-4 sm:grid-cols-2">
                 @csrf
                 <div><label class="form-label">Malam</label><select name="weekday" class="pkg-field w-full" required>@foreach($nights as $value => $label)<option value="{{ $value }}">{{ $label }}</option>@endforeach</select></div>
                 <div><label class="form-label">Rombel</label><select name="rombel" class="pkg-field w-full" required>@foreach($rombels as $value => $label)<option value="{{ $value }}">{{ $label }}</option>@endforeach</select></div>
                 <div><label class="form-label">Mulai</label><input name="start_time" type="time" value="20:00" class="pkg-field w-full" required></div>
                 <div><label class="form-label">Selesai</label><input name="end_time" type="time" value="21:30" class="pkg-field w-full" required></div>
-                <div class="sm:col-span-2"><label class="form-label">Lokasi (opsional)</label><input name="location" class="pkg-field w-full" maxlength="120"></div>
+                <div class="sm:col-span-2"><label class="form-label">Ruang atau lokasi (opsional)</label><input name="location" class="pkg-field w-full" maxlength="120"></div>
                 <button class="btn-primary justify-center sm:col-span-2">Simpan Template</button>
             </form>
             <div class="mt-5 space-y-2">
                 @forelse($templates as $template)
                     <div class="flex items-center justify-between gap-3 rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-                        <div><p class="font-semibold text-gray-900 dark:text-white">{{ $nights[$template->weekday] }} · {{ $rombels[$template->rombel] }}</p><p class="text-sm text-gray-500">{{ substr($template->start_time, 0, 5) }}–{{ substr($template->end_time, 0, 5) }} · {{ $template->is_active ? 'Aktif' : 'Nonaktif' }}</p></div>
+                        <div><p class="font-semibold text-gray-900 dark:text-white">{{ $nights[$template->weekday] }} · {{ $rombels[$template->rombel] }}</p><p class="text-sm text-gray-500">{{ substr($template->start_time, 0, 5) }}–{{ substr($template->end_time, 0, 5) }} WIB{{ $template->location ? ' · '.$template->location : '' }} · {{ $template->is_active ? 'Aktif' : 'Nonaktif' }}</p></div>
                         <form method="POST" action="{{ route('teacher-planning.templates.toggle', $template) }}">@csrf @method('PATCH')<button class="btn-secondary !px-3 !py-2 text-sm">{{ $template->is_active ? 'Nonaktifkan' : 'Aktifkan' }}</button></form>
                     </div>
                 @empty
@@ -295,7 +299,7 @@
         </div>
         @if(! $hasActiveTemplates)
             <div class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                Jadwal belum bisa dibuat karena belum ada Template Slot Mingguan aktif. Buka bagian <strong>Template Slot Mingguan</strong>, tambahkan minimal satu malam dan rombel, lalu coba kembali.
+                Jadwal belum bisa dibuat karena belum ada Template Slot Mingguan aktif. Buka bagian <a href="#slot-mingguan" class="font-bold underline">Template Slot Mingguan</a>, tambahkan minimal satu malam dan rombel, lalu coba kembali.
             </div>
         @endif
     </section>
@@ -305,12 +309,17 @@
         <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-200 p-5 dark:border-gray-700">
             <div>
                 <h2 class="text-xl font-black text-gray-900 dark:text-white">Jadwal {{ $period->month->translatedFormat('F Y') }}</h2>
-                <p class="mt-1 text-sm text-gray-500">Status: {{ $period->status === 'published' ? 'Diterbitkan' : 'Draft' }} · {{ $period->sessions->count() }} sesi</p>
+                <p class="mt-1 text-sm text-gray-500">Status: {{ $period->status === 'published' ? 'Diterbitkan' : 'Draf' }} · {{ $period->sessions->count() }} sesi</p>
             </div>
-            <div class="flex flex-wrap gap-2">
-                <a href="{{ route('teacher-planning.export.excel', $period) }}" class="btn-secondary">Excel</a>
-                <a href="{{ route('teacher-planning.export.pdf', $period) }}" class="btn-secondary">PDF</a>
-                <a href="{{ route('teacher-planning.export.image', $period) }}" target="_blank" class="btn-secondary">Gambar</a>
+            <div class="flex flex-wrap items-start gap-4">
+                <details>
+                    <summary class="cursor-pointer py-2 text-sm font-bold text-emerald-700 dark:text-emerald-300">Ekspor jadwal</summary>
+                    <div class="flex flex-wrap gap-4 py-2 text-sm font-semibold text-emerald-700 underline underline-offset-4 dark:text-emerald-300">
+                        <a href="{{ route('teacher-planning.export.excel', $period) }}">Excel</a>
+                        <a href="{{ route('teacher-planning.export.pdf', $period) }}">PDF</a>
+                        <a href="{{ route('teacher-planning.export.image', $period) }}" target="_blank" rel="noopener">Gambar</a>
+                    </div>
+                </details>
                 @if(auth()->user()->isAdmin())
                     <div x-data="{ deleteScheduleConfirmOpen: false, deletingSchedule: false }">
                         <form
@@ -323,7 +332,7 @@
                             @method('DELETE')
                             <button
                                 type="button"
-                                class="btn-danger"
+                                class="py-2 text-sm font-semibold text-red-700 hover:underline dark:text-red-300"
                                 data-delete-schedule-trigger
                                 @click="deleteScheduleConfirmOpen = true"
                             >
@@ -405,7 +414,7 @@
                 <article id="sesi-{{ $session->id }}" class="scroll-mt-24 p-4 sm:p-5">
                     <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
                         <div>
-                            <p class="font-black text-gray-900 dark:text-white">{{ $session->session_date->translatedFormat('l, d F Y') }} · {{ strtoupper($session->rombel) }}</p>
+                            <p class="font-black text-gray-900 dark:text-white">{{ $session->session_date->translatedFormat('l, d F Y') }} · {{ $rombels[$session->rombel] ?? strtoupper($session->rombel) }}</p>
                             <p class="text-sm text-gray-500">{{ substr($session->start_time, 0, 5) }}–{{ substr($session->end_time, 0, 5) }} WIB{{ $session->location ? ' · '.$session->location : '' }}</p>
                         </div>
                         @if($main && $backup)
@@ -425,16 +434,18 @@
                                 </div>
                                 <form method="POST" action="{{ route('teacher-planning.sessions.assign', [$session, $role]) }}" class="space-y-3" data-stay-submit>
                                     @csrf @method('PUT')
-                                    <select name="teacher_profile_id" class="pkg-field w-full">
+                                    <select name="teacher_profile_id" aria-label="Pengajar {{ $roleLabel }}" class="pkg-field w-full">
                                         <option value="">Belum diisi</option>
                                         @foreach($eligibleProfiles as $teacher)
                                             <option value="{{ $teacher->id }}" @selected($assignment?->teacher_profile_id === $teacher->id)>{{ $teacher->name }} · {{ $teacher->monthly_limit ?: '4+' }} maks.</option>
                                         @endforeach
                                     </select>
-                                    <input name="overload_reason" class="pkg-field w-full" maxlength="500" placeholder="Alasan override jika melebihi batas">
+                                    <input name="overload_reason" class="pkg-field w-full" maxlength="500" placeholder="Alasan melebihi batas tugas bulanan">
                                     <button class="btn-primary w-full justify-center !py-2 text-sm">Simpan {{ $roleLabel }}</button>
                                 </form>
                                 @if($assignment)
+                                    <details class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+                                        <summary class="cursor-pointer py-1 text-sm font-semibold text-emerald-700 dark:text-emerald-300">WhatsApp dan konfirmasi {{ strtolower($roleLabel) }}</summary>
                                     <div class="mt-3 grid grid-cols-2 gap-2">
                                         <form method="POST" action="{{ route('teacher-planning.assignments.whatsapp', [$assignment, 'h3']) }}" target="_blank">@csrf<button class="btn-success w-full justify-center !px-2 !py-2 text-xs">WA H-3</button></form>
                                         <form method="POST" action="{{ route('teacher-planning.assignments.whatsapp', [$assignment, 'h1']) }}" target="_blank">@csrf<button class="btn-success w-full justify-center !px-2 !py-2 text-xs">WA H-1</button></form>
@@ -459,6 +470,7 @@
                                         <input name="confirmation_note" value="{{ $assignment->confirmation_note }}" class="pkg-field w-full" maxlength="500" placeholder="Catatan status (opsional)">
                                         <button class="btn-secondary w-full justify-center !py-2 text-xs">Simpan Status</button>
                                     </form>
+                                    </details>
                                     @foreach($assignment->requests->take(3) as $scheduleRequest)
                                         <form method="POST" action="{{ route('teacher-planning.requests.status', $scheduleRequest) }}" class="mt-3 space-y-2 rounded-xl border border-sky-200 bg-sky-50 p-3 dark:border-sky-900/60 dark:bg-sky-950/30" data-stay-submit>
                                             @csrf @method('PATCH')
@@ -485,12 +497,13 @@
                             </div>
                         @endforeach
                     </div>
-                    <form method="POST" action="{{ route('teacher-planning.sessions.materials.sync', $session) }}" class="mt-4 rounded-2xl border border-gray-200 p-4 dark:border-gray-700" data-stay-submit>
+                    <details class="mt-4 rounded-2xl border border-gray-200 p-4 dark:border-gray-700">
+                        <summary class="cursor-pointer font-bold text-gray-900 dark:text-white">Materi sesi · {{ $session->materials->count() }} terlampir</summary>
+                    <form method="POST" action="{{ route('teacher-planning.sessions.materials.sync', $session) }}" class="mt-3" data-stay-submit>
                         @csrf @method('PUT')
                         <div class="flex flex-wrap items-start justify-between gap-3">
                             <div>
-                                <p class="font-bold text-gray-900 dark:text-white">Materi sesi</p>
-                                <p class="text-sm text-gray-500">Materi ini selalu tampil kepada pengajar utama dan cadangan pada sesi tersebut.</p>
+                                <p class="text-sm text-gray-600 dark:text-gray-300">Pilih bahan ajar untuk pengajar utama dan cadangan.</p>
                             </div>
                             <a href="{{ route('teacher-materials.index') }}" class="text-sm font-bold text-emerald-600">Kelola pustaka</a>
                         </div>
@@ -503,6 +516,7 @@
                         </div>
                         <button class="btn-secondary mt-4 w-full justify-center !py-2 text-sm">Simpan Materi Sesi</button>
                     </form>
+                    </details>
                 </article>
             @endforeach
         </div>
@@ -519,7 +533,7 @@
         <section id="plotting-guru" class="pkg-empty-state scroll-mt-24">
             <div class="pkg-empty-icon"></div>
             <h2 class="pkg-empty-title">Belum ada jadwal bulan ini</h2>
-            <p class="pkg-empty-copy">Untuk memulai plotting guru, atur template lalu pilih <a href="#rencana-jadwal-kbm" class="font-bold underline">Buat Jadwal Bulanan</a>.</p>
+            <p class="pkg-empty-copy">Untuk menugaskan guru, atur <a href="#slot-mingguan" class="font-bold underline">slot mingguan</a> lalu pilih <a href="#rencana-jadwal-kbm" class="font-bold underline">Buat Jadwal Bulanan</a>.</p>
         </section>
     @endif
 
@@ -527,14 +541,15 @@
         <div class="border-b border-gray-200 p-5 dark:border-gray-700">
             <div class="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                    <h2 id="akun-guru" class="scroll-mt-24 text-xl font-black text-gray-900 dark:text-white">Data Kesediaan Guru</h2>
+                    <h2 id="akun-guru" class="scroll-mt-24 text-xl font-black text-gray-900 dark:text-white">Data Kesediaan Guru &amp; Akun</h2>
+                    <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">Pilih nama untuk mengubah profil.@if(auth()->user()->isAdmin()) Pilih <strong>Kelola akun</strong> untuk langsung ke pengaturan Portal Guru.@endif</p>
                     @if($activeProfileFilter)
                         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                             Menampilkan {{ $profiles->total() }} nama untuk kategori
                             <span class="font-bold text-emerald-700 dark:text-emerald-300">{{ $activeProfileFilter['label'] }}</span>.
                         </p>
                     @else
-                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Semua pengisi formulir. Klik analitik di atas untuk menyaring daftar nama.</p>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Semua pengisi formulir · {{ $profiles->total() }} guru.</p>
                     @endif
                 </div>
                 @if($activeProfileFilter)
@@ -562,11 +577,11 @@
                                 <span class="rounded-xl bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Akun belum tertaut</span>
                             @endif
                             @if(auth()->user()->isAdmin())
-                                <a href="#akun-guru-{{ $profile->id }}" class="btn-secondary !px-3 !py-2"
+                                <a href="#akun-guru-{{ $profile->id }}" class="py-2 font-semibold text-emerald-700 underline underline-offset-4 dark:text-emerald-300"
                                    aria-label="Kelola akun {{ $profile->name }}"
                                    x-data @click.stop="$el.closest('details').open = true">Kelola akun</a>
                             @endif
-                            <span class="font-semibold text-emerald-600">Edit data</span>
+                            <span class="font-semibold text-gray-600 dark:text-gray-300">Ubah profil <span aria-hidden="true">⌄</span></span>
                         </span>
                     </summary>
                     <form method="POST" action="{{ route('teacher-planning.profiles.update', $profile) }}" class="mt-5 grid gap-4 border-t border-gray-200 pt-5 dark:border-gray-700 sm:grid-cols-2">
@@ -591,9 +606,9 @@
                                 <div>
                                     <p class="font-bold text-gray-900 dark:text-white">Akun Portal Guru · {{ $profile->name }}</p>
                                     @if($profile->user)
-                                        <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Tertaut ke <span class="font-bold">{{ $profile->user->username }}</span>. Role akun tidak diubah oleh penyuntingan profil.</p>
+                                        <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Tertaut ke <span class="font-bold">{{ $profile->user->username }}</span>. Perubahan profil tidak mengubah peran akun.</p>
                                     @else
-                                        <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Belum memiliki akun. Admin dapat membuat akun Guru dengan password awal sekali tampil.</p>
+                                        <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">Belum memiliki akun. Admin dapat membuat akun guru. Kata sandi awal hanya ditampilkan sekali.</p>
                                     @endif
                                 </div>
                                 @if(auth()->user()->isAdmin())
@@ -649,7 +664,7 @@
                               data-confirm-button="Hapus"
                               data-confirm-tone="danger">
                             @csrf @method('DELETE')
-                            <button class="btn-danger w-full justify-center">Hapus Data Kesediaan Guru</button>
+                            <button class="py-2 text-sm font-semibold text-red-700 hover:underline dark:text-red-300">Hapus Data Kesediaan Guru</button>
                         </form>
                     @endif
                 </details>

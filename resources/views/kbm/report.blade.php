@@ -1,6 +1,10 @@
 <section class="pkg-card space-y-2 p-4">
     <h2 class="font-bold">{{ $role === 'guru' ? 'Ruang mengajar' : 'Perkembangan sesi' }}</h2>
-    <p>Dinilai: {{ $metrics['assessed'] }}/{{ $metrics['possible'] }} pasangan siswa dan target · Cakupan: {{ $metrics['coverage'] === null ? '—' : round(100*$metrics['coverage'], 1).'%' }} · Rata-rata: {{ $metrics['mastery_mean'] === null ? '—' : round($metrics['mastery_mean'], 2).'/5' }}</p>
+    <dl class="grid gap-2 sm:grid-cols-3">
+        <div class="pkg-card-soft p-3"><dt>Pasangan siswa dan target dinilai</dt><dd class="text-lg font-bold">{{ $metrics['assessed'] }}/{{ $metrics['possible'] }}</dd></div>
+        <div class="pkg-card-soft p-3"><dt>Cakupan</dt><dd class="text-lg font-bold">{{ $metrics['coverage'] === null ? '—' : str_replace('.', ',', (string) round(100*$metrics['coverage'], 1)).'%' }}</dd></div>
+        <div class="pkg-card-soft p-3"><dt>Rata-rata</dt><dd class="text-lg font-bold">{{ $metrics['mastery_mean'] === null ? '—' : str_replace('.', ',', (string) round($metrics['mastery_mean'], 2)).'/5' }}</dd></div>
+    </dl>
     <p>Menit per tingkat (paralel): {{ $metrics['planned_grade_minutes'] }} rencana, {{ $metrics['reported_grade_minutes'] }} dilaporkan, {{ $metrics['delivered_grade_minutes'] }} terlaksana.</p>
     @if($role === 'guru' && !$write)
         <p>Pengisian dibuka saat sesi dimulai. Muat ulang halaman.</p>
@@ -8,17 +12,22 @@
     @isset($report['previous'])
         <h3 class="font-bold">Serah terima sebelumnya</h3>
         @forelse($report['previous'] as $item)
-            <p>{{ strtoupper($item['grade']) }} · {{ $labels[$item['pos']] }}: {{ html_entity_decode($item['handover'], ENT_QUOTES | ENT_HTML5) }}</p>
+            <p>{{ strtoupper(str_replace('_', ' ', $item['grade'])) }} · {{ $labels[$item['pos']] }}: {{ html_entity_decode($item['handover'], ENT_QUOTES | ENT_HTML5) }}</p>
         @empty
             <p>Belum ada pesan.</p>
         @endforelse
     @endisset
 </section>
 <h2 class="font-bold">Realisasi per tingkat dan pos</h2>
-<div class="grid gap-3 sm:grid-cols-3">
+<div class="grid items-start gap-3 lg:grid-cols-3">
     @foreach($report['deliveries'] as $d)
-        <details class="pkg-card p-3">
-            <summary class="cursor-pointer">{{ strtoupper($d['grade']) }} · {{ $labels[$d['pos']] }} · {{ $d['percent'] === null ? 'Belum dilaporkan' : $d['percent'].'%' }}</summary>
+        @php($deliveryLabel = strtoupper(str_replace('_', ' ', $d['grade'])).' · '.$labels[$d['pos']].' · '.($d['percent'] === null ? 'Belum dilaporkan' : $d['percent'].'%'))
+        @if(!$write && $role !== 'admin')
+            <p class="pkg-card p-3">{{ $deliveryLabel }}</p>
+            @continue
+        @endif
+        <details class="pkg-card min-w-0 p-3">
+            <summary class="cursor-pointer font-semibold">{{ $deliveryLabel }}</summary>
             @if($write)
                 <form autocomplete="off" class="mt-3 space-y-2" method="post" action="{{ route($base.'room', $id) }}">
                     @csrf @method('PUT')
@@ -41,7 +50,7 @@
 <h2 class="font-bold">Presensi dan penilaian individu</h2>
 @forelse($report['students'] as $person)
     <details class="pkg-card space-y-3 p-4" @if($role === 'siswa') open @endif>
-        <summary class="cursor-pointer font-bold">{{ $person['name'] }} · {{ strtoupper($person['grade']) }} · {{ $person['presence'] ?? 'Belum ada presensi' }}</summary>
+        <summary class="cursor-pointer font-bold">{{ $person['name'] }} · {{ strtoupper(str_replace('_', ' ', $person['grade'])) }} · {{ ucfirst($person['presence'] ?? 'Belum ada presensi') }}</summary>
         @if($write && $lesson['date'] === $today && !$person['presence'])
             <form autocomplete="off" class="space-y-2" method="post" action="{{ route($base.'room', $id) }}">
                 @csrf @method('PUT')
@@ -59,10 +68,17 @@
         @forelse($person['ratings'] as $score)
             <div class="pkg-card-soft space-y-2 p-3">
                 <strong>{{ $labels[$targets[$score['target']]['pos']] }} · {{ \App\Services\KbmEvidence::display($targets[$score['target']]['title']) }} · Nilai sesi: {{ $score['rating'] ?? '—' }}</strong>
-                @foreach($score['history'] as $attempt)
-                    <p class="text-sm">{{ $attempt['at'] }} · {{ $attempt['lesson'] === $id ? 'Sesi ini' : 'Sesi lain' }}: {{ $attempt['rating'] ?? 'Dihapus' }}</p>
-                @endforeach
+                @if(count($score['history']))
+                    <details>
+                        <summary class="cursor-pointer underline">Riwayat nilai ({{ count($score['history']) }})</summary>
+                        @foreach($score['history'] as $attempt)
+                            <p class="text-sm">{{ \Carbon\CarbonImmutable::parse($attempt['at'])->setTimezone('Asia/Jakarta')->locale('id')->translatedFormat('j M Y, H:i') }} WIB · {{ $attempt['lesson'] === $id ? 'Sesi ini' : 'Sesi lain' }}: {{ $attempt['rating'] ?? 'Dihapus' }}</p>
+                        @endforeach
+                    </details>
+                @endif
                 @if($write)
+                    <details>
+                    <summary class="cursor-pointer font-semibold">{{ $score['rating'] ? 'Ubah atau hapus nilai' : 'Beri nilai individu' }}</summary>
                     <form autocomplete="off" class="space-y-2" method="post" action="{{ route($base.'room', $id) }}">
                         @csrf @method('PUT')
                         <input type="hidden" name="action" value="assessment">
@@ -78,7 +94,8 @@
                         <label class="block"><input class="pkg-check" type="checkbox" name="verified" value="1" required> Saya telah memeriksa penilaian {{ $person['name'] }}</label>
                         <button class="btn-primary">Simpan nilai individu</button>
                     </form>
-                    <details><summary>Nilai dengan rubrik (rata-rata dibulatkan)</summary>
+                    </details>
+                    <details><summary class="cursor-pointer font-semibold">Nilai dengan rubrik (rata-rata dibulatkan)</summary>
                         <form method="post" class="space-y-2" action="{{ route($base.'room',$id) }}">
                             @csrf @method('PUT')
                             <input type="hidden" name="student" value="{{ $person['student'] }}">
@@ -99,9 +116,11 @@
                 @endif
                 @if($score['assessment'])
                     @foreach($score['tasks'] as $task)
-                        <p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ $task['due'] }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>
+                        <p>{{ \App\Services\KbmEvidence::label($task['kind']) }} · {{ \Carbon\CarbonImmutable::parse($task['due'])->locale('id')->translatedFormat('j F Y') }} · {{ $task['done'] ? 'Selesai' : 'Terbuka' }}</p>
                     @endforeach
                     @if($write)
+                        <details class="space-y-2">
+                        <summary class="cursor-pointer font-semibold">Kelola tugas dan remedial</summary>
                         <form method="post" action="{{ route($base.'room',$id) }}">
                             @csrf @method('PUT')
                             <input type="hidden" name="student" value="{{ $person['student'] }}">
@@ -121,6 +140,7 @@
                                 </form>
                             @endif
                         @endforeach
+                        </details>
                     @endif
                 @endif
             </div>

@@ -1,29 +1,41 @@
-<section class="pkg-card p-4">
+@php
+    $stamp = static fn ($value) => $value ? \Carbon\CarbonImmutable::parse($value, 'Asia/Jakarta')->locale('id')->translatedFormat('j M Y, H:i:s') : 'Belum keluar';
+@endphp
+<section class="pkg-card space-y-2 p-4">
     <h2 class="font-bold">Presensi guru lintas tanggal</h2>
-    <p>Pengajuan menunggu keputusan tampil lebih dahulu, lalu tugas terbuka. Lupa keluar? Ajukan waktu sebenarnya dalam batas sesi. Tugas tetap terbuka sampai disetujui.</p>
-    <p>Rekap hanya menghitung waktu dalam jadwal pada penugasan yang masih terlihat.</p>
+    <p>Pengajuan menunggu keputusan tampil lebih dahulu, lalu tugas terbuka. Semua waktu dalam WIB.</p>
+    <details>
+        <summary class="cursor-pointer underline">Lupa keluar? Cara koreksi dan perhitungan waktu</summary>
+        <p>Ajukan waktu sebenarnya dalam batas sesi. Tugas tetap terbuka sampai disetujui. Rekap hanya menghitung waktu dalam jadwal pada penugasan yang masih terlihat.</p>
+    </details>
     @if(session('success')) <p role="status">{{ session('success') }}</p> @endif
 </section>
 @forelse($records as $record)
     <article class="pkg-card space-y-3 p-4">
-        <h3 class="font-bold">{{ $record['name'] ?? 'Guru' }} · {{ $record['start'] ?? 'Sesi tidak tersedia' }} – {{ $record['end'] }}</h3>
-        <p>Sesi: {{ $record['lesson'] }}</p>
-        <p>Asli: {{ $record['original_in'] }} – {{ $record['original_out'] ?? 'Belum keluar' }}</p>
-        <p>Berlaku: {{ $record['in'] }} – {{ $record['out'] ?? 'Belum keluar' }}</p>
+        <h3 class="font-bold">{{ $record['name'] ?? 'Guru' }} · {{ $record['start'] ? $stamp($record['start']).' – '.substr($record['end'], 11) : 'Sesi tidak tersedia' }}</h3>
+        <dl class="grid gap-2 sm:grid-cols-2">
+            <div class="pkg-card-soft p-3"><dt>Masuk</dt><dd class="font-semibold">{{ $stamp($record['in']) }}</dd></div>
+            <div class="pkg-card-soft p-3"><dt>Keluar</dt><dd class="font-semibold">{{ $stamp($record['out']) }}</dd></div>
+        </dl>
+        @if($record['original_in'] !== $record['in'] || $record['original_out'] !== $record['out'])
+            <p>Asli: {{ $stamp($record['original_in']) }} – {{ $stamp($record['original_out']) }}</p>
+        @endif
         @foreach($record['history'] as $event)
             <details class="pkg-card-soft p-3" @if($event['status'] === 'pending') open @endif>
-                <summary>{{ ['pending'=>'Menunggu keputusan','approved'=>'Disetujui','rejected'=>'Ditolak'][$event['status']] }} · {{ $event['requested_at'] }}</summary>
-                <p>Sebelumnya: {{ $event['before_in'] }} – {{ $event['before_out'] ?? 'Belum keluar' }}</p>
-                <p>Usulan: {{ $event['in'] }} – {{ $event['out'] }}</p>
+                <summary class="cursor-pointer font-semibold">{{ ['pending'=>'Menunggu keputusan','approved'=>'Disetujui','rejected'=>'Ditolak'][$event['status']] }} · {{ $stamp($event['requested_at']) }}</summary>
+                <p>Sebelumnya: {{ $stamp($event['before_in']) }} – {{ $stamp($event['before_out']) }}</p>
+                <p>Usulan: {{ $stamp($event['in']) }} – {{ $stamp($event['out']) }}</p>
                 <p>Alasan: {{ $event['reason'] }}</p>
                 @if($event['reviewed_at'])
-                    <p>Admin ({{ $event['reviewed_at'] }}): {{ $event['note'] }}</p>
+                    <p>Admin ({{ $stamp($event['reviewed_at']) }}): {{ $event['note'] }}</p>
                 @elseif($role === 'admin')
                     <form method="post" class="space-y-2" action="{{ route($base.'attendance.save', $event['id']) }}">
                         @csrf @method('PUT')
                         <label>Catatan keputusan <input class="pkg-field" name="note" required maxlength="500"></label>
-                        <button class="btn-success" name="action" value="approve">Setujui</button>
-                        <button class="btn-danger" name="action" value="reject">Tolak</button>
+                        <div class="flex flex-wrap gap-3">
+                            <button class="btn-success" name="action" value="approve">Setujui</button>
+                            <button class="btn-danger" name="action" value="reject">Tolak</button>
+                        </div>
                     </form>
                 @endif
             </details>
@@ -54,7 +66,7 @@
 @empty
     <p class="pkg-empty-state">Belum ada presensi guru.</p>
 @endforelse
-<nav class="pkg-page-actions">
+<nav class="pkg-page-actions flex flex-wrap gap-3" aria-label="Halaman presensi guru">
     @if($page > 1)<a class="btn-secondary" href="{{ route($base.'attendance', ['page'=>$page-1]) }}">Sebelumnya</a>@endif
     @if($more)<a class="btn-secondary" href="{{ route($base.'attendance', ['page'=>$page+1]) }}">Berikutnya</a>@endif
 </nav>

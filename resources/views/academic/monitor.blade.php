@@ -5,6 +5,13 @@
     #academic-monitor th, #academic-monitor td { padding:.6rem; text-align:left; vertical-align:top; border-bottom:1px solid #94a3b866; white-space:pre-line; overflow-wrap:anywhere }
     #academic-monitor a:not(.btn-secondary) { text-decoration:underline; text-underline-offset:3px }
     #academic-monitor section { scroll-margin-top:6rem }
+    #academic-monitor summary { cursor:pointer; padding:.5rem 0 }
+    #academic-monitor .exports { display:flex; flex-wrap:wrap; gap:1rem; padding:.75rem 0 }
+    @media screen and (max-width:640px) {
+        #academic-monitor form, #academic-monitor .exports { display:grid; grid-template-columns:minmax(0,1fr) }
+        #academic-monitor nav { display:grid; grid-template-columns:1fr 1fr }
+    }
+    @media screen { #academic-monitor .print-note { display:none } }
     @media print {
         @page { size:landscape; margin:10mm }
         body *:has(#academic-monitor), html, body { display:block !important; margin:0 !important; padding:0 !important; height:auto !important; overflow:visible !important; width:100% !important }
@@ -19,25 +26,32 @@
 @section('content')
 @php
     $notes = [
-        'sessions'=>'Jurnal guru menunjukkan status sesi, bukan capaian tiap target. Persentase dilaporkan per kelas dan pos. — berarti tidak tersedia. Latihan tanpa target baru bisa disengaja. Saran tidak mengubah jadwal.',
-        'teachers'=>'Semua peran selain penugasan yang ditolak. Interval tumpang tindih dihitung sekali per guru. Aktual hanya dari presensi masuk–keluar lengkap dalam batas sesi penugasan, bukan bukti durasi mengajar. — bukan berarti absen.',
-        'progress'=>'Sasaran = pasangan siswa aktif dan kompetensi unik pada sesi berakhir. Nilai terakhir dalam bulan ini, termasuk penghapusan. Rerata hanya dari nilai tersedia. Tenggat tindak lanjut mengikuti rekap KBM.',
-        'attendance'=>'Satu catatan per siswa aktif per tanggal kelas terjadwal hingga hari ini, termasuk yang belum diverifikasi. Bukan bukti kehadiran tiap sesi. Kelas memakai data siswa saat ini.',
+        'sessions'=>'Jurnal menunjukkan status sesi. Persentase berlaku per kelas dan pos. Tanda — berarti data belum ada. Latihan boleh tanpa target baru. Saran tidak mengubah jadwal.',
+        'teachers'=>'Semua peran dihitung kecuali tugas yang ditolak. Waktu bersamaan dihitung sekali. Menit aktual dihitung dari presensi masuk dan keluar dalam sesi, bukan lama mengajar. Tanda — bukan berarti absen.',
+        'progress'=>'Setiap pasangan siswa aktif dan kompetensi dihitung sekali untuk sesi yang selesai. Nilai mengikuti perubahan terakhir bulan ini, termasuk penghapusan. Rerata memakai nilai yang ada. Tenggat mengikuti rekap KBM.',
+        'attendance'=>'Presensi dihitung per hari terjadwal sampai hari ini, bukan per sesi. Data mencakup catatan yang belum diverifikasi dan memakai kelas siswa aktif saat ini.',
     ];
 @endphp
 <div id="academic-monitor" class="space-y-6 text-gray-900 dark:text-gray-100">
     <header>
-        <h1 class="text-2xl font-bold">Monitoring akademik · {{ $month }}</h1>
-        <p class="text-sm">Jadwal terbit · Data per {{ $asOf }} WIB</p>
+        <h1 class="text-2xl font-bold">Monitoring akademik · {{ \Carbon\Carbon::parse($month.'-01')->locale('id')->translatedFormat('F Y') }}</h1>
+        <p class="text-sm">Jadwal terbit · {{ \Carbon\Carbon::parse($asOf)->locale('id')->translatedFormat('j F Y, H:i') }} WIB</p>
     </header>
     <form class="controls flex flex-wrap items-end gap-3" action="{{ route('academic.monitor') }}" method="get">
-        <label>Bulan<input class="pkg-field block" type="month" required name="month" min="2027-01" max="2027-12" value="{{ $month }}"></label>
-        <button class="btn-primary">Tampilkan</button>
-        <a class="btn-secondary" href="{{ route('academic.monitor', ['month'=>$month, 'format'=>'csv']) }}">Unduh CSV (Excel)</a>
-        <button class="btn-secondary" type="button" id="monitor-print">Cetak / Simpan PDF</button>
+        <label class="grid gap-2">Bulan laporan
+            <input class="pkg-field" type="month" required name="month" min="2027-01" max="2027-12" value="{{ $month }}">
+        </label>
+        <button class="btn-primary">Tampilkan laporan</button>
     </form>
+    <details class="controls">
+        <summary>Unduh atau cetak laporan</summary>
+        <div class="exports">
+            <a href="{{ route('academic.monitor', ['month'=>$month, 'format'=>'csv']) }}">Unduh CSV (Excel)</a>
+            <button class="underline" type="button" id="monitor-print">Cetak / Simpan PDF</button>
+        </div>
+    </details>
     <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        @foreach(['Sesi'=>$counts['sessions'], 'Dengan jurnal / sesi KBM'=>$counts['journals'].' / '.$counts['linked'], 'Jurnal terlambat'=>$counts['late'], 'Cek sisa materi'=>$counts['carry'], 'Tanpa target terpetakan'=>$counts['missing']] as $label=>$value)
+        @foreach(['Sesi'=>$counts['sessions'], 'Jurnal / sesi KBM'=>$counts['journals'].' / '.$counts['linked'], 'Jurnal terlambat'=>$counts['late'], 'Cek sisa materi'=>$counts['carry'], 'Target belum dipetakan'=>$counts['missing']] as $label=>$value)
             <div class="pkg-card p-3"><strong class="block text-xl">{{ $value }}</strong>{{ $label }}</div>
         @endforeach
     </div>
@@ -55,7 +69,11 @@
                     'progress'=>route('staff.kbm.report', $filters), 'attendance'=>route('presensi.index'),
                 } }}">Buka rincian →</a>
             </div>
-            <p class="text-sm">{{ $notes[$key] }}</p>
+            <details class="controls text-sm">
+                <summary>Cara membaca tabel</summary>
+                <p>{{ $notes[$key] }}</p>
+            </details>
+            <p class="print-note">{{ $notes[$key] }}</p>
             @if($rows)
                 <div class="overflow-x-auto" tabindex="0" role="region" aria-label="{{ $title }}">
                     <table class="w-full text-sm" style="min-width:{{ count($head) * 8 }}rem">
@@ -64,6 +82,9 @@
                             @foreach($rows as $row)
                                 <tr>
                                     @foreach($row['cells'] as $cell)
+                                        @if($loop->first && in_array($key, ['sessions', 'attendance'], true))
+                                            @php($cell = \Carbon\Carbon::parse(substr($cell, 0, 10))->locale('id')->translatedFormat('j M Y').substr($cell, 10))
+                                        @endif
                                         <td>@if($loop->first && isset($row['url']))<a href="{{ $row['url'] }}">{{ $cell }}</a>@else{{ $cell }}@endif</td>
                                     @endforeach
                                 </tr>
