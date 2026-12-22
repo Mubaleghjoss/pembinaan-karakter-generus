@@ -17,8 +17,16 @@
 <form class="pkg-filter-bar flex flex-wrap items-end gap-3" action="{{ route($base.'index') }}">
     <input type="hidden" name="kalender" value="{{ $shared ? 'terbit' : 'saya' }}">
     <label>Bulan<select class="pkg-field" name="month">
-        @foreach(range(1, 12) as $n)
-            <option value="{{ sprintf('2027-%02d', $n) }}" @selected((int)substr($month, 5) === $n)>{{ \Carbon\CarbonImmutable::create(2027, $n, 1)->locale('id')->translatedFormat('F Y') }}</option>
+        @php
+            $monthOptions = collect(['2026-12'])
+                ->merge(collect(range(1, 12))->map(fn($n) => sprintf('2027-%02d', $n)))
+                ->push($month)
+                ->unique()
+                ->sort()
+                ->values();
+        @endphp
+        @foreach($monthOptions as $opt)
+            <option value="{{ $opt }}" @selected($month === $opt)>{{ \Carbon\CarbonImmutable::parse($opt.'-01')->locale('id')->translatedFormat('F Y') }}</option>
         @endforeach
     </select></label>
     <button class="btn-primary">Tampilkan</button>

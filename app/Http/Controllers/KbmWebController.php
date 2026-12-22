@@ -93,10 +93,10 @@ final class KbmWebController extends KbmController
 
     public function index(Request $request)
     {
-        $request->validate(['kalender' => 'sometimes|in:saya,terbit', 'month' => 'sometimes|date_format:Y-m|starts_with:2027-']);
+        $request->validate(['kalender' => 'sometimes|in:saya,terbit', 'month' => 'sometimes|date_format:Y-m']);
         $shared = $request->input('kalender') === 'terbit';
         $now = now('Asia/Jakarta');
-        $month = $request->input('month', max('2027-01', min('2027-12', $now->format('Y-m'))));
+        $month = $request->input('month', $now->format('Y-m'));
         // Highlights span month boundaries, independently of the calendar filter.
         $year = $request->duplicate([]);
         $rows = collect($this->listing($year, null, $shared, summary: true)['data'])

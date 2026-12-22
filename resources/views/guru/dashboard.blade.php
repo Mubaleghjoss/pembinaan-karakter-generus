@@ -25,7 +25,10 @@
                 <div class="pkg-card-soft p-3"><p class="text-xs text-gray-500">Lokasi</p><p class="mt-1 font-black">{{ $session->location ?: 'Belum ditentukan' }}</p></div>
                 <div class="pkg-card-soft p-3"><p class="text-xs text-gray-500">Konfirmasi</p><p class="mt-1 font-black">{{ match($nextAssignment->confirmation_status) { 'confirmed' => 'Bersedia', 'declined' => 'Berhalangan', default => 'Menunggu' } }}</p></div>
             </div>
-            <a href="{{ route('guru.schedule.show', $nextAssignment) }}" class="btn-primary mt-4 w-full justify-center">Lihat Detail dan Materi</a>
+            <div class="mt-4 grid gap-2 sm:grid-cols-2">
+                <a href="{{ route('guru.schedule.show', $nextAssignment) }}" class="btn-primary w-full justify-center">Lihat Detail dan Materi</a>
+                <a href="{{ \Illuminate\Support\Facades\Route::has('guru.kbm.index') ? route('guru.kbm.index') : url('/kbm') }}" class="btn-secondary w-full justify-center">Buka Presensi &amp; Isi Jurnal</a>
+            </div>
         </section>
     @else
         <section class="pkg-empty-state"><h2 class="pkg-empty-title">Belum ada jadwal terbit</h2><p class="pkg-empty-copy">Jadwal berikutnya akan muncul setelah diterbitkan Admin.</p></section>

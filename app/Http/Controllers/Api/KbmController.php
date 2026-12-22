@@ -477,7 +477,7 @@ class KbmController extends Controller
     {
         $actor = $this->actor($request);
         $query = TeacherScheduleSession::query()->leftJoin('kbm_lessons as lesson', 'lesson.session_id', '=', 'teacher_schedule_sessions.id')
-            ->where('session_date', '>=', '2027-01-01')->where('session_date', '<', '2028-01-01')->where(fn ($q) => $q->whereIn('rombel', ['smp', 'sma'])->orWhereNotNull('lesson.id'))
+            ->where(fn ($q) => $q->whereIn('rombel', ['smp', 'sma'])->orWhereNotNull('lesson.id'))
             ->where(fn ($q) => $q->whereNotNull('lesson.id')->orWhereHas('assignments', fn ($a) => $a
                 ->where('role', 'main')->where('confirmation_status', '!=', 'declined')))
             ->select('teacher_schedule_sessions.*', 'lesson.id as uuid', 'lesson.targets', 'lesson.minutes', 'lesson.plan_id')
@@ -487,7 +487,7 @@ class KbmController extends Controller
             $query->where('lesson.id', $id);
         }
         if ($month) {
-            $query->whereMonth('session_date', substr($month, 5));
+            $query->whereYear('session_date', substr($month, 0, 4))->whereMonth('session_date', substr($month, 5));
         }
         $grades = KbmTargets::GRADES;
         if ($role === 'guru') {

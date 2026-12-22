@@ -690,7 +690,7 @@
     (function () {
         const storageKey = 'teacher-planning:stay';
 
-        document.querySelectorAll('form[data-stay-submit]').forEach((form) => {
+        document.querySelectorAll('form').forEach((form) => {
             form.addEventListener('submit', () => {
                 sessionStorage.setItem(storageKey, JSON.stringify({
                     y: window.scrollY,

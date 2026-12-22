@@ -10,8 +10,16 @@
     @if($editing)
         <p class="font-semibold">Langkah 6 dari 6 · Periksa & terbitkan</p>
         <progress class="w-full" max="6" value="6" aria-label="Tahap penyusunan semester"></progress>
+        <ul class="space-y-1 text-sm" aria-label="Checklist siap terbitkan">
+            <li>{{ $sessions->isNotEmpty() ? '✅' : '⬜' }} Minimal 1 sesi dibuat ({{ $sessions->count() }} sesi)</li>
+            <li>{{ $sessions->isNotEmpty() && $emptySlots->isEmpty() ? '✅' : '⬜' }} Semua sesi memiliki guru utama @if($emptySlots->isNotEmpty())<a class="underline" href="#plotting">({{ $emptySlots->count() }} sesi kosong)</a>@endif</li>
+            <li>{{ empty($plan['gaps']) ? '✅' : '⬜' }} Tidak ada kendala atau bentrok jadwal</li>
+            <li>{{ empty($plan['coverage']['needs_review']) ? '✅' : '⚠️' }} Cakupan kurikulum {{ empty($plan['coverage']['needs_review']) ? 'siap' : 'perlu ditinjau' }}</li>
+        </ul>
         <p>Periksa kelas dan ruang, lengkapi guru, lalu tinjau materi. Setiap perubahan membuat draf baru, bukan langsung menerbitkan jadwal.</p>
-        @if(!$plan['publishable'])<p>Jadwal belum bisa diterbitkan. Periksa kendala di bawah.</p>@endif
+        @if(!$plan['publishable'])<p class="font-semibold">Jadwal belum bisa diterbitkan. Periksa kendala di bawah.</p>@endif
+    @elseif($plan['status'] === 'published')
+        <p class="text-sm font-semibold">✅ Jadwal sudah terbit. Guru dapat melihat jadwal dan mengisi jurnal pada setiap sesi.</p>
     @endif
     @if($role === 'admin')
         <nav aria-label="Alat akademik" class="flex flex-wrap gap-3">
