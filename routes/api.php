@@ -192,6 +192,7 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
             Route::get('/', 'index');
             Route::patch('{id}', 'rename')->where('role', 'pamong|siswa|ortu')->middleware('throttle:30,1,account-rename:');
             Route::post('{id}/reset-password', 'resetPassword')->middleware('throttle:10,1,account-reset:');
+            Route::post('{id}/reset-verified', 'resetVerified')->middleware('throttle:10,1,account-reset:');
         });
     });
 

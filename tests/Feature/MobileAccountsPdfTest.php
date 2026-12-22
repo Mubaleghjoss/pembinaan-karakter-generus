@@ -35,7 +35,7 @@ class MobileAccountsPdfTest extends TestCase
         $this->getJson("$path/pamong")->assertOk()->assertJsonPath('data.0.id', $teacher->id);
         $this->patchJson("$path/pamong/$teacher->id", ['username' => $admin->username])->assertUnprocessable();
         $this->patchJson("$path/pamong/$teacher->id", ['username' => 'new-pamong'])->assertOk();
-        $secret = $this->postJson("$path/pamong/$teacher->id/reset-password", ['confirm' => true])->assertOk()->json('data.temporary_password');
+        $secret = $this->postJson("$path/pamong/$teacher->id/reset-password", ['confirm' => true, 'admin_password' => 'password'])->assertOk()->json('data.temporary_password');
         $this->postJson('/api/v1/login', ['username' => 'new-pamong', 'password' => $secret])->assertOk();
         foreach (['ortu', 'siswa'] as $role) {
             $this->patchJson("$path/$role/1", ['username' => 'new-login'])->assertConflict();
@@ -67,7 +67,7 @@ class MobileAccountsPdfTest extends TestCase
             $password = $role === 'siswa' ? 'student-pass' : 'parent-pass';
             $this->postJson("/api/v1/$role/login", [$key => '00120', 'password' => $password])->assertUnprocessable();
             $this->postJson("/api/v1/$role/login", [$key => $login, 'password' => $password])->assertOk()->assertJsonPath('data.user.id', $row->id);
-            $temporary = $this->postJson("$path/reset-password", ['confirm' => true])->assertOk()->json('data.temporary_password');
+            $temporary = $this->postJson("$path/reset-password", ['confirm' => true, 'admin_password' => 'password'])->assertOk()->json('data.temporary_password');
             $this->postJson("/api/v1/$role/login", [$key => $login, 'password' => $temporary])->assertOk();
             $this->postJson("/api/v1/$role/login", [$key => $login, 'password' => $password])->assertUnprocessable();
             try {
@@ -104,8 +104,9 @@ class MobileAccountsPdfTest extends TestCase
         $student = $row->createToken('s', ['siswa'])->accessToken;
         $parent = $row->createToken('p', ['ortu'])->accessToken;
         $path = "/api/v1/admin/accounts/ortu/$row->id/reset-password";
-        $this->postJson($path, ['confirm' => 'true'])->assertUnprocessable();
-        $response = $this->postJson($path, ['confirm' => true])->assertOk();
+        $this->postJson($path, ['confirm' => 'true', 'admin_password' => 'password'])
+            ->assertUnprocessable()->assertJsonValidationErrors('confirm');
+        $response = $this->postJson($path, ['confirm' => true, 'admin_password' => 'password'])->assertOk();
         $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
         $this->assertTrue(Hash::check($response->json('data.temporary_password'), $row->refresh()->ortu_password));
         $this->assertTrue(Hash::check('old-student', $row->password));

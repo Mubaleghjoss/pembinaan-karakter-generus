@@ -82,6 +82,28 @@ final class StagingApkLinkTest extends TestCase
         $this->post($panel, ['action' => 'disable'])->assertStatus(429);
     }
 
+    public function test_reopen_and_check_tester_page_without_renewing_or_exposing_revoked_links(): void
+    {
+        $this->signIn();
+        $panel = route('admin.staging-apk');
+        $url = $this->post($panel, ['action' => 'create', 'hours' => 1])->assertOk()
+            ->assertSee('Aktif sampai')->assertSee('WIB')->viewData('link');
+        $this->travel(1)->minute();
+        $this->get($panel)->assertOk()->assertSee($url)->assertViewHas('link', $url);
+        $check = fn ($v) => $this->post($panel, ['action' => 'check', 'tester_url' => $v])->assertOk();
+        $check($url)->assertSee('Tautan valid. APK tersedia.');
+        $check($url.'0')->assertSee('Tautan tidak valid')->assertViewHas('link', null);
+        $check('https://example.org/download_app?x=1')->assertSee('Tautan tidak valid');
+        $this->post($panel, ['action' => 'rotate'])->assertOk();
+        $this->get($panel)->assertDontSee($url);
+        $check($url)->assertSee('Tautan tidak valid');
+        $new = $this->post($panel, ['action' => 'create', 'hours' => 1])->assertOk()->viewData('link');
+        $check($new)->assertSee('Tautan valid. APK tersedia.');
+        $this->travel(61)->minutes();
+        $this->get($panel)->assertDontSee($new);
+        $check($new)->assertSee('Tautan tidak valid');
+    }
+
     public function test_rotation_and_disable_cover_cli_page_and_direct_download(): void
     {
         $this->signIn();

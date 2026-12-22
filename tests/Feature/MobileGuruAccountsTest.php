@@ -48,8 +48,12 @@ class MobileGuruAccountsTest extends TestCase
             ->assertJsonPath('data.accounts.guru.can_rename', false);
         foreach (['Ahmad', 'guru.', ''] as $term) {
             $this->getJson("$path?search=$term")->assertOk()->assertExactJson([
-                'data' => [['id' => $guru->id, 'username' => 'guru.one', 'name' => 'Ahmad', 'can_rename' => false]],
-                'meta' => ['current_page' => 1, 'last_page' => 1, 'total' => 1],
+                'data' => [[
+                    'id' => $guru->id, 'username' => 'guru.one', 'name' => 'Ahmad', 'can_rename' => false,
+                    'status_label' => 'Aktif', 'last_login_at' => null, 'login_tracked' => true, 'reset_history' => [],
+                ]],
+                'meta' => ['current_page' => 1, 'last_page' => 1, 'total' => 1,
+                    'login_scope' => 'login_or_activity', 'reset_history_available' => true],
             ]);
         }
         $this->patchJson("$path/$guru->id", ['username' => 'changed'])->assertStatus(405);
@@ -63,8 +67,9 @@ class MobileGuruAccountsTest extends TestCase
         Sanctum::actingAs($admin);
         $path = self::PATH;
         $url = "$path/$guru->id/reset-password";
-        $valid = ['confirm' => true, 'current_username' => $guru->username];
-        $this->postJson($url, ['confirm' => true])->assertUnprocessable();
+        $confirmed = ['confirm' => true, 'admin_password' => 'password'];
+        $valid = $confirmed + ['current_username' => $guru->username];
+        $this->postJson($url, $confirmed)->assertUnprocessable()->assertJsonValidationErrors('current_username');
         foreach (['true', 1, false] as $value) {
             $this->postJson($url, ['confirm' => $value] + $valid)->assertUnprocessable();
         }
@@ -101,7 +106,7 @@ class MobileGuruAccountsTest extends TestCase
             $handler->write($other, serialize([$key => $admin->id]));
             Sanctum::actingAs($admin);
             $response = $this->postJson(self::PATH."/$guru->id/reset-password", [
-                'confirm' => true, 'current_username' => $guru->username,
+                'confirm' => true, 'current_username' => $guru->username, 'admin_password' => 'password',
             ])->assertOk()->assertHeader('Cache-Control', 'no-store, private');
             $password = $response->json('data.temporary_password');
             $response->assertExactJson(['data' => ['temporary_password' => $password]]);

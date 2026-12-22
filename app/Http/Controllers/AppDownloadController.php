@@ -104,20 +104,60 @@ class AppDownloadController extends Controller
         $notice = null;
         $hours = 48;
         $status = 200;
+        $expiresAt = null;
+        $key = 'tester_link_'.auth('web')->id();
+        $generation = StagingApkLinks::generation();
+        $saved = $request->session()->get($key);
+        if ($request->isMethod('get') && is_array($saved)) {
+            if (StagingApkLinks::active($generation) && $saved['generation'] === $generation
+                && $saved['expires'] > now()->timestamp && $this->testerApk() !== null) {
+                $expiresAt = Carbon::createFromTimestamp($saved['expires']);
+                $link = URL::temporarySignedRoute('public.download-app', $expiresAt, StagingApkLinks::parameters($generation));
+                $notice = 'Tautan terakhir yang dibuat di sesi ini masih aktif.';
+            } else {
+                $request->session()->forget($key);
+                $notice = 'Tautan terakhir kedaluwarsa, dicabut, atau APK tidak tersedia.';
+            }
+        }
         if ($request->isMethod('post')) {
-            $action = $request->validate(['action' => 'required|string|in:create,disable,rotate'])['action'];
-            if ($action === 'create') {
+            $action = $request->validate(['action' => 'required|string|in:create,check,disable,rotate'])['action'];
+            if ($action === 'check') {
+                // Validate locally using the same policy as the download page. Never fetch a supplied URL.
+                $input = $request->post('tester_url');
+                $candidate = is_string($input) ? trim($input) : '';
+                $notice = 'Tautan tidak valid, kedaluwarsa, atau sudah dicabut.';
+                if (strlen($candidate) <= 512 && str_starts_with($candidate, self::STAGING_ORIGIN.'/download_app?')
+                    && preg_match('/\A[a-zA-Z0-9.:\/?&=_-]+\z/D', $candidate)) {
+                    $until = $this->testerExpiry(Request::create($candidate, 'GET'));
+                    if ($until !== null) {
+                        if ($this->testerApk() !== null) {
+                            $link = $candidate;
+                            $expiresAt = Carbon::createFromTimestamp($until);
+                            $notice = 'Tautan valid. APK tersedia.';
+                        } else {
+                            $notice = 'Tautan valid, tetapi APK belum tersedia.';
+                        }
+                    }
+                }
+            } elseif ($action === 'create') {
                 $hours = (int) $request->validate(['hours' => 'required|integer|between:1,72'])['hours'];
                 if ($this->testerApk() === null) {
                     $status = 409;
                 } elseif (($link = StagingApkLinks::issue($hours)) === null) {
                     $notice = 'Tautan tidak dapat dibuat. Periksa status dan alamat staging.';
                     $status = 409;
+                } else {
+                    $until = $this->testerExpiry(Request::create($link, 'GET'));
+                    abort_if($until === null, 409);
+                    $expiresAt = Carbon::createFromTimestamp($until);
+                    $request->session()->put($key, ['generation' => $generation, 'expires' => $until]);
+                    $notice = 'Tautan berhasil dibuat. Tekan Salin tautan untuk membagikannya.';
                 }
             } elseif (! StagingApkLinks::rotate($action === 'disable')) {
                 $notice = 'Perubahan gagal disimpan. Jangan anggap tautan lama sudah dicabut.';
                 $status = 503;
             } else {
+                $request->session()->forget($key);
                 $notice = 'Semua tautan lama telah dicabut.';
             }
         }
@@ -130,6 +170,7 @@ class AppDownloadController extends Controller
             'active' => StagingApkLinks::active($generation),
             'stateError' => $generation === null,
             'link' => $link,
+            'expiresAt' => $expiresAt?->setTimezone('Asia/Jakarta')->locale('id')->isoFormat('D MMMM YYYY, HH:mm:ss'),
             'hours' => $hours,
             'notice' => $notice,
         ], $status, self::TESTER_HEADERS);
