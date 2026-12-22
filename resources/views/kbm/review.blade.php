@@ -8,7 +8,10 @@
     <h2 class="font-bold">Semester {{ $plan['semester'] }} · {{ $plan['status'] === 'published' ? 'Terbit' : 'Draf' }}</h2>
     <p>{{ count($teacherCounts) }} guru bertugas · {{ $assigned }} sesi terisi · {{ $sessions->count() - $assigned }} sesi kosong</p>
     @if($editing)
+        <p class="font-semibold">Langkah 6 dari 6 · Periksa & terbitkan</p>
+        <progress class="w-full" max="6" value="6" aria-label="Tahap penyusunan semester"></progress>
         <p>Periksa kelas dan ruang, lengkapi guru, lalu tinjau materi. Setiap perubahan membuat draf baru, bukan langsung menerbitkan jadwal.</p>
+        @if(!$plan['publishable'])<p>Jadwal belum bisa diterbitkan. Periksa kendala di bawah.</p>@endif
     @endif
     @if($role === 'admin')
         <nav aria-label="Alat akademik" class="flex flex-wrap gap-3">

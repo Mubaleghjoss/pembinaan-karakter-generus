@@ -75,8 +75,12 @@
         @endif
     </div>
 
+    @if($isAdmin)
+        @include('dashboard.admin-activities')
+    @endif
+
     @if($dashboardQrData)
-        <div id="dashboard-qr" class="mb-4">
+        <div id="dashboard-qr" class="mb-4 scroll-mt-24">
             @include('components.dashboard-qr-card', [
                 'dashboardQrData' => $dashboardQrData,
                 'dashboardQrIdentity' => ($user->name ?: $user->username),
@@ -112,7 +116,26 @@
     @endif
 
     {{-- ANTREAN VERIFIKASI — blok utama --}}
-    @if($queue->isNotEmpty())
+    @if($queue->isNotEmpty() && $isAdmin)
+        <section id="antrean" tabindex="-1" class="pkg-panel mb-4 scroll-mt-24 p-4 sm:p-5">
+            <h2 class="font-bold text-gray-900 dark:text-white">Antrean Verifikasi</h2>
+            @if(!$totalQueue)<p class="mt-2 text-sm">Semua beres. Tidak ada antrean verifikasi.</p>@endif
+            @foreach($queue->partition(fn($item) => $item['count'] > 0) as $items)
+                @if($items->isNotEmpty())
+                    @if($loop->last)<details class="mt-2"><summary class="cursor-pointer py-2 text-sm">Kategori tanpa antrean ({{ $items->count() }})</summary>@endif
+                    <ul class="divide-y divide-gray-200 dark:divide-gray-700">
+                        @foreach($items->sortByDesc('count') as $item)
+                            <li><a class="flex items-center justify-between gap-3 py-3 text-sm hover:underline" href="{{ $item['url'] }}">
+                                <span>{{ $item['label'] }}</span>
+                                <span class="shrink-0 rounded-full px-3 py-1 font-semibold {{ $item['count'] ? 'bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100' : '' }}">{{ $item['count'] ? $item['count'].' menunggu' : 'Buka' }} →</span>
+                            </a></li>
+                        @endforeach
+                    </ul>
+                    @if($loop->last)</details>@endif
+                @endif
+            @endforeach
+        </section>
+    @elseif($queue->isNotEmpty())
     <div class="pkg-panel mb-4 p-4 sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -141,7 +164,8 @@
     </div>
     @endif
 
-    {{-- Aksi cepat --}}
+    @unless($isAdmin)
+    {{-- Aksi cepat Pamong --}}
     <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         @if($canManualAttendance)
             <a href="{{ route('manual-attendance.helper') }}" class="pkg-panel p-3 text-center transition hover:shadow-md">
@@ -169,6 +193,7 @@
         @endif
     </div>
 
+    @endunless
     {{-- Ringkasan tipis --}}
     <div class="pkg-panel mb-4 p-4 sm:p-5">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -210,8 +235,8 @@
 
     {{-- Blok khusus admin: presensi pamong --}}
     @if($isAdmin && !empty($pamongAttendanceStats))
-    <div class="pkg-panel mb-4 p-4 sm:p-5">
-        <h2 class="mb-3 text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-400">Presensi Pamong Hari Ini</h2>
+    <details class="pkg-panel mb-4 p-4 sm:p-5">
+        <summary class="cursor-pointer text-sm font-bold">Presensi Pamong Hari Ini · {{ $pamongAttendanceStats['percentage'] }}%</summary>
         <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
             @foreach([
                 ['hadir', 'Hadir', 'text-emerald-600 dark:text-emerald-300', 'pamong_hadir'],
@@ -231,7 +256,7 @@
         <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
             {{ $pamongAttendanceStats['total'] }} akun operasional · kehadiran {{ $pamongAttendanceStats['percentage'] }}%
         </p>
-    </div>
+    </details>
     @endif
 
     {{-- Panel sekunder (lazy) — riwayat & rincian --}}

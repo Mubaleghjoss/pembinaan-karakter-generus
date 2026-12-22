@@ -98,6 +98,21 @@ class AcademicDashboardTest extends TestCase
         $this->get('/akademik?month=2027-13')->assertStatus(422);
     }
 
+    public function test_admin_activities_and_guided_setup(): void
+    {
+        $home = $this->actingAs($this->staff())->get(route('dashboard'))->assertOk()
+            ->assertSee('Kegiatan inti Admin')->assertSee('Baca Qur’an')->assertSee('id="antrean"', false);
+        foreach (['tugas-pkg.index', 'tugas-pkg.verification', 'quran.index', 'presensi.index',
+            'materi.index', 'academic.dashboard', 'siswa.index', 'calendar.index', 'staff.kbm.wizard'] as $link) {
+            $home->assertSee(route($link));
+        }
+        $this->get(route('staff.kbm.wizard'))->assertOk()->assertSeeInOrder([
+            '1. Kelas & ruang', '2. Guru & kesediaan', '3. Kalender & jadwal', '4. Materi & RPP',
+            '5. Plotting otomatis', '6. Periksa & terbitkan', 'Buat draf dan pratinjau',
+        ], false);
+        $this->assertDatabaseCount('kbm_plans', 0);
+    }
+
     public function test_admin_menu_is_unique_and_pamong_keeps_existing_permissions(): void
     {
         $this->get('/akademik')->assertRedirect();
