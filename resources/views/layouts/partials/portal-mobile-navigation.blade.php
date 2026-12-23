@@ -33,6 +33,9 @@
                 <span class="block truncate text-xs font-semibold {{ $activeTextClass }}">{{ $mobilePortal['portal_label'] }}</span>
             </span>
         </a>
+        @if(!empty($deskSearchEnabled))
+            <button type="button" class="btn-secondary" data-desk-open aria-haspopup="dialog" aria-label="Cari orang atau agenda">Cari</button>
+        @endif
         <a href="{{ $mobilePortal['profile_url'] }}" class="flex h-10 w-10 flex-none items-center justify-center overflow-hidden rounded-full text-sm font-black text-white ring-4 {{ $avatarClass }}" aria-label="Buka {{ $mobilePortal['profile_label'] }}">
             @if(!empty($mobilePortal['photo_url']))
                 <img src="{{ $mobilePortal['photo_url'] }}" alt="{{ $mobilePortal['user_name'] }}" class="h-full w-full object-cover">
@@ -69,12 +72,16 @@
                     @if($showFavorites)
                         @include('layouts.partials.operational-favorite-editor')
                     @endif
+                    @if(!empty($mobilePortal['admin_groups']))
+                        @include('layouts.partials.admin-groups', ['groups' => $mobilePortal['sheet_sections']])
+                    @else
                     @foreach($mobilePortal['sheet_sections'] as $section)
                         <h3 class="mt-3 font-bold">{{ $section['label'] }}</h3>
                         @foreach($section['items'] as $item)
                             <a class="block py-3 underline" href="{{ $item['url'] }}" @if(isset($item['target'])) target="{{ $item['target'] }}" rel="noopener" @endif>{{ $item['label'] }}</a>
                         @endforeach
                     @endforeach
+                    @endif
                     <form method="POST" action="{{ $mobilePortal['logout_url'] }}">@csrf<button class="py-3 font-bold" type="submit">Keluar</button></form>
                 </div>
             </details>
@@ -121,6 +128,9 @@
                     ]);
                 }
             @endphp
+            @if(!empty($mobilePortal['admin_groups']))
+                @include('layouts.partials.admin-groups', ['groups' => $sections])
+            @else
             @foreach($sections as $section)
                 <section>
                     <h3 class="mb-2 px-1 text-xs font-black uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">{{ $section['label'] }}</h3>
@@ -147,6 +157,7 @@
                     @endif
                 </section>
             @endforeach
+            @endif
 
             <section class="rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
                 <div class="flex items-center justify-between gap-4">

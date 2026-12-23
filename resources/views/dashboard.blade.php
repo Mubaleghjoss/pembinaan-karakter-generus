@@ -79,6 +79,9 @@
         @endif
     </div>
 
+    @if(!empty($adminDesk))
+        @include('dashboard.admin-desk')
+    @endif
     @if($isAdmin || $user->isTeacher())
         @include('dashboard.admin-activities')
     @endif

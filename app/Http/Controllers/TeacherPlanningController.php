@@ -283,6 +283,7 @@ class TeacherPlanningController extends Controller
     public function updateProfile(Request $request, TeacherProfile $teacherProfile): RedirectResponse
     {
         $this->authorizeModule('edit');
+        abort_if($teacherProfile->pendingStatement(), 409, 'Menunggu pernyataan Guru.');
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:160'],
             'public_name' => ['nullable', 'string', 'max:80'],

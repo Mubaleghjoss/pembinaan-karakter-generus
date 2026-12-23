@@ -590,11 +590,15 @@
                             <div>
                                 <p class="font-bold text-gray-900 dark:text-white">Surat Pernyataan Kesediaan</p>
                                 <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">
-                                    Dikirim {{ $profile->submitted_at->translatedFormat('d F Y H:i') }} WIB.
-                                    {{ $profile->signature_path ? 'Sudah ditandatangani.' : 'Data lama ini belum memiliki tanda tangan.' }}
+                                    @if($profile->pendingStatement())
+                                        Menunggu Guru melengkapi dan menandatangani kesediaan. Belum dapat dijadwalkan.
+                                    @else
+                                        Dikirim {{ $profile->submitted_at->translatedFormat('d F Y H:i') }} WIB.
+                                        {{ $profile->signature_path ? 'Sudah ditandatangani.' : 'Data lama ini belum memiliki tanda tangan.' }}
+                                    @endif
                                 </p>
                             </div>
-                            <div class="flex flex-wrap gap-2">
+                            <div class="flex flex-wrap gap-2" @if($profile->pendingStatement()) hidden @endif>
                                 <a href="{{ route('teacher-planning.profiles.statement.preview', $profile) }}" target="_blank" rel="noopener" class="btn-secondary">Lihat PDF</a>
                                 @if(auth()->user()->isAdmin() || auth()->user()->hasPamongCrudPermission('teacher_scheduling', 'export'))
                                     <a href="{{ route('teacher-planning.profiles.statement.download', $profile) }}" class="btn-success">Unduh PDF</a>
@@ -650,7 +654,7 @@
                         <div><label class="form-label">Dihubungi sebagai cadangan</label><select name="backup_contact_preference" class="pkg-field w-full"><option value="">-</option><option value="ready" @selected($profile->backup_contact_preference === 'ready')>Bersedia</option><option value="one_day_notice" @selected($profile->backup_contact_preference === 'one_day_notice')>Minimal satu hari</option><option value="unavailable" @selected($profile->backup_contact_preference === 'unavailable')>Belum memungkinkan</option></select></div>
                         <div><label class="form-label">Kendala</label><textarea name="constraints" class="pkg-field w-full" rows="3">{{ $profile->constraints }}</textarea></div>
                         <label class="pkg-check sm:col-span-2"><input type="checkbox" name="is_active" value="1" @checked($profile->is_active)><span>Profil aktif</span></label>
-                        <button class="btn-primary justify-center sm:col-span-2">Simpan Profil</button>
+                        <button class="btn-primary justify-center sm:col-span-2" @disabled($profile->pendingStatement())>Simpan Profil</button>
                     </form>
                     @if(auth()->user()->isAdmin())
                         @if(!$profile->user_id)

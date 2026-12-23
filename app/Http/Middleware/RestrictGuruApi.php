@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\KbmController;
+use App\Http\Controllers\Api\MobileSelfProfileController;
 use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
@@ -23,6 +24,13 @@ final class RestrictGuruApi
                     $allowed = [AuthController::class.'@me', AuthController::class.'@changePassword'];
                     if (! $actor->must_change_password) {
                         $allowed[] = AuthController::class.'@refresh';
+                        $allowed[] = MobileSelfProfileController::class.'@show';
+                        $allowed[] = MobileSelfProfileController::class.'@update';
+                        $allowed[] = \App\Http\Controllers\Api\MobileAvailabilityController::class.'@show';
+                        $allowed[] = \App\Http\Controllers\Api\MobileAvailabilityController::class.'@update';
+                        $allowed[] = \App\Http\Controllers\Api\MobileDutyController::class.'@respond';
+                        $allowed[] = \App\Http\Controllers\Api\MobileKbmInboxController::class.'@index';
+                        $allowed[] = \App\Http\Controllers\Api\CalendarController::class.'@events';
                         $allowed[] = KbmController::class.'@sessions';
                         $allowed[] = KbmController::class.'@schedule';
                         $allowed[] = KbmController::class.'@reports';

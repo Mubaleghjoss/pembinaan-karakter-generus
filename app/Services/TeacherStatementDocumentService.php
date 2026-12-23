@@ -12,10 +12,36 @@ use Symfony\Component\HttpFoundation\Response;
 
 class TeacherStatementDocumentService
 {
-    public function storeSignature(string $dataUrl): string
+    public function storeSignature(string $dataUrl, bool $requireInk = false): string
     {
+        $binary = $this->decodeSignature($dataUrl);
+        if ($requireInk) {
+            [$width, $height] = getimagesizefromstring($binary);
+            abort_unless(function_exists('imagecreatefromstring'), 503, 'Pemeriksaan tanda tangan memerlukan GD.');
+            $image = $width >= 16 && $height >= 16 && $width * $height <= 5000000
+                ? @imagecreatefromstring($binary) : false;
+            $ink = 0;
+            $paper = 0;
+            if ($image) {
+                imagepalettetotruecolor($image);
+                for ($y = 0; $y < $height; $y++) {
+                    for ($x = 0; $x < $width; $x++) {
+                        $pixel = imagecolorat($image, $x, $y);
+                        if (($pixel >> 24) < 90 && (($pixel >> 16) & 255) < 180) {
+                            $ink++;
+                        } else {
+                            $paper++;
+                        }
+                        if ($ink >= 16 && $paper >= 16) break 2;
+                    }
+                }
+            }
+            if ($ink < 16 || $paper < 16) {
+                throw ValidationException::withMessages(['signature' => 'Tanda tangan kosong atau tidak valid.']);
+            }
+        }
         $path = 'teacher-statements/'.Str::uuid().'/tanda-tangan.png';
-        $stored = Storage::disk('local')->put($path, $this->decodeSignature($dataUrl));
+        $stored = Storage::disk('local')->put($path, $binary);
 
         if (! $stored) {
             throw ValidationException::withMessages([
@@ -35,6 +61,7 @@ class TeacherStatementDocumentService
 
     public function response(TeacherProfile $teacher, bool $download = true): Response
     {
+        abort_if($teacher->pendingStatement(), 409, 'Menunggu pernyataan Guru.');
         abort_unless(class_exists(Dompdf::class), 503, 'Generator PDF belum tersedia di server.');
         $signature = filled($teacher->signature_path) && Storage::disk('local')->exists($teacher->signature_path)
             ? $this->signatureDataUri($teacher->signature_path)

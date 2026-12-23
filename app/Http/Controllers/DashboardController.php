@@ -14,6 +14,7 @@ use App\Models\SiswaPoint;
 use App\Models\TracerKarakter;
 use App\Models\User;
 use App\Support\BiometricStatus;
+use App\Services\AdminDeskHome;
 use App\Services\AdminKbmToday;
 use App\Services\Contracts\PamongQrServiceInterface;
 use App\Services\MateriRppJournalWorkflowService;
@@ -30,9 +31,10 @@ class DashboardController extends Controller
         $this->middleware('auth');
     }
 
-    public function index(AdminKbmToday $kbmToday)
+    public function index(AdminKbmToday $kbmToday, AdminDeskHome $desk)
     {
         $user = Auth::user()->loadMissing('role');
+        $admin = $user->isAdmin() && ! Auth::guard('siswa')->check() && ! Auth::guard('ortu')->check();
         $today = Carbon::today();
         $dashboardQrData = $this->pamongQrService->isPamong($user)
             ? $this->pamongQrService->getQrData($user)
@@ -44,9 +46,8 @@ class DashboardController extends Controller
                 'user' => $user,
                 'pageTitle' => 'Dashboard',
                 'dashboardQrData' => $dashboardQrData,
-                'adminToday' => $user->isAdmin() && ! Auth::guard('siswa')->check() && ! Auth::guard('ortu')->check()
-                    ? $kbmToday->summary()
-                    : null,
+                'adminToday' => $admin ? $kbmToday->summary() : null,
+                'adminDesk' => $admin ? $desk->summary() : null,
             ]
         ));
     }

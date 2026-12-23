@@ -24,10 +24,19 @@ final class TeacherAccountReset
             $password .= $alphabet[random_int(0, strlen($alphabet) - 1)];
         }
 
+        $this->applyHash($account, Hash::make($password));
+
+        return $password;
+    }
+
+    /** Caller holds the user and role locks. */
+    public function applyHash(User $account, string $hash): void
+    {
+        abort_unless($account->isGuru(), 404);
         $account->setRememberToken(Str::random(60));
         // Saving through Eloquent invokes User's Guru token-revocation hook.
         $saved = $account->forceFill([
-            'password' => Hash::make($password),
+            'password' => $hash,
             'plain_password' => null,
             'must_change_password' => true,
             'password_changed_at' => null,
@@ -36,8 +45,6 @@ final class TeacherAccountReset
         ])->save();
         abort_unless($saved, 500);
         $this->revokeSessions($account);
-
-        return $password;
     }
 
     private function revokeSessions(User $account): void

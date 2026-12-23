@@ -557,6 +557,17 @@ Route::get('/guru/manifest.json', function () {
     ], 200, ['Content-Type' => 'application/manifest+json']);
 })->name('guru.manifest');
 
+require __DIR__.'/desk-onboard.php';
+
+Route::prefix('admin/kerja')->name('desk.')->middleware(['auth:web', 'admin.only'])->group(function () {
+    require __DIR__.'/desk-home.php';
+    require __DIR__.'/desk-people.php';
+    require __DIR__.'/desk-guru.php';
+    require __DIR__.'/desk-calendar.php';
+    require __DIR__.'/desk-attendance.php';
+    require __DIR__.'/desk-reports.php';
+});
+
 Route::middleware('auth')->group(function () {
     Route::post('/push-subscriptions', [PushSubscriptionController::class, 'storeWeb'])
         ->name('pwa.push-subscriptions.store');

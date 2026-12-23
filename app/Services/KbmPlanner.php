@@ -21,18 +21,40 @@ final class KbmPlanner
         return strlen($time) === 5 ? $time.':00' : $time;
     }
 
+    // Lower ranks win. Only the two named positions have a direct profile competency.
+    private static function competencyRank(TeacherProfile $teacher, array $minutes): int
+    {
+        $quran = max(0, (int) ($minutes['quran'] ?? 0));
+        $hadith = max(0, (int) ($minutes['hadits'] ?? 0));
+        $skills = array_intersect($teacher->competencies ?? [], array_keys(TeacherProfile::COMPETENCIES));
+        if (!$skills || !$quran && !$hadith) {
+            return 0;
+        }
+        if (in_array('all_materials', $skills, true)) {
+            return -($quran + $hadith);
+        }
+        $matched = (in_array('quran', $skills, true) ? $quran : 0)
+            + (in_array('hadith', $skills, true) ? $hadith : 0);
+        return $matched ? -$matched : 1;
+    }
+
     public function build(array $settings, bool $locking = false): array
     {
         $semester = (int) $settings['semester'];
-        $first = CarbonImmutable::create(2027, $semester === 2 ? 1 : 7, 1, 0, 0, 0, 'Asia/Jakarta');
+        $range = $settings['period'] ?? null;
+        $year = $range ? (int) substr($range['from'], 0, 4) : 2027;
+        $first = CarbonImmutable::create($year, $semester === 2 ? 1 : 7, 1, 0, 0, 0, 'Asia/Jakarta');
         $limit = $first->addMonths(6);
         $from = $first->toDateString();
         $until = $limit->toDateString();
-        $start = self::clock($settings['start_time']);
-        $end = $first->setTimeFromTimeString($start)->addMinutes(90)->format('H:i:s');
+        $window = static function (CarbonImmutable $day) use ($settings): array {
+            $night = strtolower($day->englishDayOfWeek);
+            $start = self::clock($settings['times'][$night] ?? $settings['start_time']);
+            return [$start, $day->setTimeFromTimeString($start)->addMinutes(90)->format('H:i:s')];
+        };
         $excluded = $settings['excluded_dates'] ?? [];
         foreach ($excluded as $date) {
-            if ($date < $from || $date >= $until) {
+            if ($date < $from || $date >= $until || ($range && ($date < $range['from'] || $date > $range['to']))) {
                 throw ValidationException::withMessages(['excluded_dates' => 'Tanggal di luar semester.']);
             }
         }
@@ -42,7 +64,14 @@ final class KbmPlanner
                 $days[] = $day;
             }
         }
-        if (! $days) {
+        // Allocate against the semester, then retain original indices for the requested slice.
+        // Never squeeze six months of targets into a monthly or weekly plan.
+        $selected = $range ? array_filter($days, static function ($day) use ($range, $settings) {
+            $date = $day->toDateString();
+            return $date >= $range['from'] && $date <= $range['to']
+                && in_array(strtolower($day->englishDayOfWeek), $settings['weekdays'], true);
+        }) : $days;
+        if (! $selected) {
             throw ValidationException::withMessages(['excluded_dates' => 'Tidak ada hari belajar.']);
         }
 
@@ -50,8 +79,11 @@ final class KbmPlanner
         $lock = fn ($q) => $locking ? $q->lockForUpdate() : $q;
         $periods = $lock(TeacherSchedulePeriod::where('month', '>=', $from)->where('month', '<', $until))
             ->orderBy('month')->get()->groupBy(fn ($p) => $p->month->format('Y-m'));
-        if (DB::table('kbm_plans')->where('published_term', '2027-'.$semester)->exists()) {
+        if (DB::table('kbm_plans')->where('published_term', $year.'-'.$semester)->exists()) {
             $gaps[] = "Semester $semester sudah terbit.";
+        }
+        if ($range && DB::table('kbm_plans')->where('published_term', self::term($settings))->exists()) {
+            $gaps[] = 'Periode sudah terbit.';
         }
         $teachers = $lock(TeacherProfile::eligible())->with(['user' => $lock, 'user.role'])->orderBy('id')->get()
             ->filter(fn ($t) => $t->canServeRole('main') && (! $t->user_id || ($t->user?->isActive() && ! $t->user->isLocked())))
@@ -72,6 +104,7 @@ final class KbmPlanner
             if ($session->status !== 'scheduled') {
                 continue;
             }
+            [$start, $end] = $window(CarbonImmutable::instance($session->session_date));
             $overlap = self::clock($session->start_time) < $end && self::clock($session->end_time) > $start;
             if ($overlap) {
                 $classes[$date][$session->rombel][] = $session->id;
@@ -90,6 +123,7 @@ final class KbmPlanner
         $rpp = $lock(ScheduleReminder::where('source_type', ScheduleReminder::SOURCE_MATERI_RPP)->where('is_active', true)
             ->where('start_date', '>=', $from)->where('start_date', '<', $until))->get();
         foreach ($rpp as $event) {
+            [$start, $end] = $window(CarbonImmutable::instance($event->start_date));
             if (self::clock($event->getRawOriginal('start_time') ?: '00:00') < $end
                 && self::clock($event->getRawOriginal('end_time') ?: '23:59') > $start) {
                 $uid = $event->source_payload['teacher_user_id'] ?? null;
@@ -100,19 +134,26 @@ final class KbmPlanner
         }
         $calendar = $this->targets->calendar($settings, $days);
         $units = $this->targets->distribute($settings, $calendar, $gaps);
-        $rules = KbmGroups::rules($settings, $calendar);
+        $selectedCalendar = array_intersect_key($calendar, array_flip(array_map(fn ($day) => $day->toDateString(), $selected)));
+        $rules = KbmGroups::rules($settings, $selectedCalendar);
         $pins = $settings['pins'] ?? [];
         $cleared = $settings['cleared_teachers'] ?? [];
-        $sessions = $blocks = $immutable = $reserved = [];
+        $sessions = $blocks = $reserved = [];
         foreach ($pins as $slot => $teacherKey) {
             $month = substr($slot, 0, 7);
             $reserved[$month][$teacherKey] = ($reserved[$month][$teacherKey] ?? 0) + 1;
         }
-        foreach ($days as $index => $day) {
+        $immutable = array_diff_key($calendar, $selectedCalendar);
+        $now = now('Asia/Jakarta');
+        foreach ($selected as $index => $day) {
             $date = $day->toDateString();
             $night = strtolower($day->englishDayOfWeek);
+            [$start] = $window($day);
             $cursor = $day->setTimeFromTimeString($start);
-            $fixed = $periods->has($day->format('Y-m')) || $cursor <= now('Asia/Jakarta');
+            $fixed = $periods->has($day->format('Y-m')) || $cursor <= $now;
+            if ($range && $cursor <= $now) {
+                $gaps[] = "$date: waktu sudah dimulai";
+            }
             if ($fixed) {
                 $immutable[$date] = true;
             }
@@ -146,7 +187,8 @@ final class KbmPlanner
                     $pool[$group] = $pool[$group]->reject(fn ($t) => isset($busy[$date][$t->id])
                         || ($t->monthly_limit && ($load[$month][$t->id] ?? 0)
                             + ($pin ? 0 : ($reserved[$month][KbmGroups::teacherKey($t->id)] ?? 0)) >= $t->monthly_limit))
-                        ->sortBy(fn ($t) => [$load[$month][$t->id] ?? 0, $t->night_priorities[$night] ?? 9,
+                        ->sortBy(fn ($t) => [$range ? self::competencyRank($t, $minutes) : 0,
+                            $load[$month][$t->id] ?? 0, $t->night_priorities[$night] ?? 9,
                             $t->participation_role === TeacherProfile::ROLE_AS_NEEDED, count($t->rombels), $t->id]);
                 }
             }
@@ -199,7 +241,8 @@ final class KbmPlanner
                     }
                 }
                 $teacher = $session = $main = null;
-                $vacant = isset($cleared[$prefix.$group]);
+                $vacant = isset($cleared[$prefix.$group]) || (!$period && !isset($immutable[$date])
+                    && ($settings['mode'] ?? 'automatic') === 'manual' && !isset($pinned[$group]));
                 if ($vacant) {
                     unset($cleared[$prefix.$group]);
                     if (isset($immutable[$date]) || isset($pinned[$group])) {
@@ -321,11 +364,34 @@ final class KbmPlanner
         return (string) \Ramsey\Uuid\Uuid::uuid5(\Ramsey\Uuid\Uuid::NAMESPACE_URL, $name);
     }
 
+    private static function term(array $settings): string
+    {
+        return isset($settings['period'])
+            ? 'period:'.$settings['period']['from'].':'.$settings['period']['to']
+            : '2027-'.$settings['semester'];
+    }
+
+    public function readySnapshot(object $plan, bool $locking = false): ?array
+    {
+        $settings = json_decode($plan->settings, true, flags: JSON_THROW_ON_ERROR);
+        try {
+            $snapshot = $this->build($settings, $locking);
+        } catch (ValidationException $exception) {
+            if (!isset($settings['period'])) {
+                throw $exception;
+            }
+            // A saved pin/room can become immutable after another publication.
+            return null;
+        }
+        $saved = json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR);
+        return !$snapshot['gaps'] && $this->canonical($saved) === $this->canonical($snapshot) ? $snapshot : null;
+    }
+
     public function publish(object $plan, int $actor): void
     {
         $settings = json_decode($plan->settings, true, flags: JSON_THROW_ON_ERROR);
-        $snapshot = $this->build($settings, true);
-        abort_if($snapshot['gaps'] || $this->canonical(json_decode($plan->snapshot, true, flags: JSON_THROW_ON_ERROR)) !== $this->canonical($snapshot), 409, 'Jadwal berubah atau belum lengkap.');
+        $snapshot = $this->readySnapshot($plan, true);
+        abort_unless($snapshot, 409, 'Jadwal berubah atau belum lengkap.');
         $teachers = TeacherProfile::whereIn('id', array_column($snapshot['sessions'], 'profile'))->get()->keyBy('id');
         $periods = [];
         foreach ($snapshot['sessions'] as $row) {
@@ -357,7 +423,8 @@ final class KbmPlanner
         }
         DB::table('kbm_plans')->where('id', $plan->id)->update([
             'settings'=>json_encode($settings, JSON_THROW_ON_ERROR),
-            'published_term' => '2027-'.$settings['semester'], 'published_by' => $actor, 'published_at' => now(), 'updated_at' => now(),
+            'published_term' => self::term($settings),
+            'published_by' => $actor, 'published_at' => now(), 'updated_at' => now(),
         ]);
     }
 }

@@ -113,7 +113,15 @@ class OperationalMobileNavigation
         $canSchedule = $isAdmin || $can('jadwal');
         $canJournal = app(\App\Services\MateriRppJournalWorkflowService::class)->canUseStaffJournal($user);
 
-        $add('Data Utama', 'dashboard', 'Dashboard', 'home', route('dashboard'), $request->routeIs('dashboard'), $can('dashboard'));
+        $add($isAdmin ? 'Meja kerja' : 'Data Utama', 'dashboard', 'Dashboard', 'home', route('dashboard'), $request->routeIs('dashboard'), $can('dashboard'));
+        if ($isAdmin && ! auth('siswa')->check() && ! auth('ortu')->check()) {
+            foreach (['people' => ['Data & Akun', 'users'], 'calendar' => ['Kalender kerja', 'calendar'], 'attendance' => ['Presensi kegiatan', 'calendar'], 'reports' => ['Laporan', 'report']] as $key => [$label, $icon]) {
+                $route = 'desk.'.$key;
+                if (\Illuminate\Support\Facades\Route::has($route)) {
+                    $add('Meja kerja', 'desk_'.$key, $label, $icon, route($route), $request->routeIs($route), true);
+                }
+            }
+        }
         $add('Data Utama', 'students', 'Siswa', 'users', route('siswa.index'), $request->routeIs('siswa.*'), $can('siswa'));
         $add('Data Utama', 'parents', 'Orang Tua', 'users', route('ortu-management.index'), $request->routeIs('ortu-management.*'), $can('siswa'));
         $add(
@@ -266,6 +274,7 @@ class OperationalMobileNavigation
         return [
             'tone' => $isAdmin ? 'blue' : 'teal',
             'portal_label' => $isAdmin ? 'Portal Admin' : 'Portal Pamong',
+            'admin_groups' => $isAdmin,
             'home_url' => $items['dashboard']['url'] ?? route('profile.show'),
             'profile_url' => route('profile.show'),
             'profile_label' => 'profil',

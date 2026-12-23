@@ -15,9 +15,27 @@ use Illuminate\Support\Str;
 
 final class AcademicSubstitution
 {
-    public function recommend(TeacherScheduleRequest $item): Collection
+    public function recommend(TeacherScheduleRequest $item, bool $mobile = false): Collection
     {
-        return $this->eligible($item, null);
+        return $this->eligible($item, null, $mobile);
+    }
+
+    public function hasActivity(int $sessionId, bool $lock = false, ?string $webRole = null): bool
+    {
+        $lesson = DB::table('kbm_lessons')->where('session_id', $sessionId)
+            ->when($lock, fn ($q) => $q->lockForUpdate())->first();
+        if (!$lesson) {
+            return false;
+        }
+        if ($webRole !== null && (!$lesson->minutes || $webRole !== 'main')) {
+            return true;
+        }
+        foreach (['kbm_duties', 'kbm_assessments', 'kbm_deliveries', 'kbm_journals'] as $table) {
+            if (DB::table($table)->where('lesson_id', $lesson->id)->when($lock, fn ($q) => $q->lockForUpdate())->first()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function upcoming(TeacherScheduleSession $session): bool
@@ -26,7 +44,7 @@ final class AcademicSubstitution
             && $session->session_date->toDateString().' '.KbmPlanner::clock($session->start_time) > now('Asia/Jakarta')->toDateTimeString();
     }
 
-    private function eligible(TeacherScheduleRequest $item, ?int $candidate): Collection
+    private function eligible(TeacherScheduleRequest $item, ?int $candidate, bool $mobile): Collection
     {
         $slot = $item->assignment;
         $session = $slot->session;
@@ -36,20 +54,13 @@ final class AcademicSubstitution
         }
 
         $lock = fn ($query) => $candidate === null ? $query : $query->lockForUpdate();
-        $lesson = $lock(DB::table('kbm_lessons')->where('session_id', $session->id))->first();
-        if ($lesson) {
-            if (!$lesson->minutes || $slot->role !== 'main') {
-                return collect();
-            }
-            foreach (['kbm_duties', 'kbm_assessments', 'kbm_deliveries', 'kbm_journals'] as $table) {
-                if ($lock(DB::table($table)->where('lesson_id', $lesson->id))->first()) {
-                    return collect();
-                }
-            }
+        if (($mobile && $slot->confirmation_status !== 'declined')
+            || $this->hasActivity($session->id, $candidate !== null, $mobile ? null : $slot->role)) {
+            return collect();
         }
 
         $profiles = $lock(TeacherProfile::eligible()->when($candidate !== null, fn ($q) => $q->whereKey($candidate)))
-            ->with(['user' => fn ($q) => $lock($q)])->get();
+            ->with(['user' => fn ($q) => $lock($q)->when($mobile, fn ($users) => $users->with('role'))])->get();
         $date = $session->session_date->toDateString();
         $month = $session->session_date->copy()->startOfMonth();
         $weekday = strtolower($session->session_date->englishDayOfWeek);
@@ -57,6 +68,10 @@ final class AcademicSubstitution
         $start = KbmPlanner::clock($session->start_time);
         $end = KbmPlanner::clock($session->end_time);
         $busy = $loads = $rpp = [];
+        if ($mobile) {
+            $busy = array_fill_keys($lock($slot->requests()->where('request_type', TeacherScheduleRequest::TYPE_UNABLE)
+                ->where('status', TeacherScheduleRequest::STATUS_APPROVED))->pluck('teacher_profile_id')->all(), true);
+        }
         $sessions = $lock(TeacherScheduleSession::where('session_date', '>=', $month->toDateString())
             ->where('session_date', '<', $month->copy()->addMonth()->toDateString()))
             ->with(['assignments' => fn ($q) => $lock($q)])->get();
@@ -86,16 +101,20 @@ final class AcademicSubstitution
         foreach ($profiles as $teacher) {
             $load = $loads[$teacher->id] ?? 0;
             $known = array_intersect($teacher->competencies ?? [], array_keys(TeacherProfile::COMPETENCIES));
+            if ($mobile && (!$teacher->user?->isGuru() || $teacher->user->must_change_password)) {
+                continue;
+            }
             if (!$teacher->canServeRole($slot->role) || array_diff($levels, $teacher->rombels ?? [])
                 || !in_array($weekday, $teacher->available_nights ?? [], true) || isset($busy[$teacher->id])
                 || ($teacher->monthly_limit && $load >= $teacher->monthly_limit)
                 || ($teacher->user_id && (isset($rpp[$teacher->user_id]) || !$teacher->user?->isActive() || $teacher->user->isLocked()))
-                || !$known || ($skills && !in_array('all_materials', $skills, true) && !in_array('all_materials', $known, true)
+                || (!$known && (!$mobile || $skills)) || ($skills && !in_array('all_materials', $skills, true) && !in_array('all_materials', $known, true)
                     && !array_intersect($skills, $known))) {
                 continue;
             }
             $choices->put($teacher->id, [
-                'name' => $teacher->name, 'load' => $load, 'limit' => $teacher->monthly_limit,
+                'name' => $mobile ? $teacher->publicDisplayName() : $teacher->name,
+                'load' => $load, 'limit' => $teacher->monthly_limit,
                 'priority' => $teacher->night_priorities[$weekday] ?? 9,
                 'skills' => implode(', ', array_intersect_key(TeacherProfile::COMPETENCIES, array_flip($known))),
             ]);
@@ -104,9 +123,9 @@ final class AcademicSubstitution
         return $choices->sortBy([['load', 'asc'], ['priority', 'asc'], ['name', 'asc']]);
     }
 
-    public function apply(TeacherScheduleRequest $item, int $candidate, int $actor, string $note): void
+    public function apply(TeacherScheduleRequest $item, int $candidate, int $actor, string $note, bool $mobile = false): void
     {
-        DB::transaction(function () use ($item, $candidate, $actor, $note) {
+        DB::transaction(function () use ($item, $candidate, $actor, $note, $mobile) {
             $current = TeacherScheduleRequest::lockForUpdate()->findOrFail($item->id);
             $slot = $current->assignment()->lockForUpdate()->firstOrFail();
             $session = $slot->session()->lockForUpdate()->firstOrFail();
@@ -114,7 +133,7 @@ final class AcademicSubstitution
             $slot->setRelation('session', $session);
             $current->setRelation('assignment', $slot);
             $current->setRelation('teacher', $current->teacher()->lockForUpdate()->firstOrFail());
-            $choice = $this->eligible($current, $candidate)->get($candidate);
+            $choice = $this->eligible($current, $candidate, $mobile)->get($candidate);
             abort_unless($choice && $this->upcoming($session), 409, 'Permohonan atau ketersediaan berubah. Muat ulang daftar.');
 
             // Replacing by delete/create would cascade-delete every request for this slot.

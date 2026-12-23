@@ -64,9 +64,16 @@ class TeacherProfile extends Model
         return $this->hasMany(TeacherScheduleAssignment::class);
     }
 
+    // Existing submitted profiles predate signature capture; do not invalidate them.
+    public function pendingStatement(): bool
+    {
+        return $this->submitted_at === null || $this->consented_at === null;
+    }
+
     public function scopeEligible(Builder $query): Builder
     {
         return $query->where('is_active', true)
+            ->whereNotNull('submitted_at')->whereNotNull('consented_at')
             ->where('participation_role', '!=', self::ROLE_UNAVAILABLE);
     }
 
@@ -88,6 +95,10 @@ class TeacherProfile extends Model
 
     public function canServeRole(string $role): bool
     {
+        if ($this->pendingStatement()) {
+            return false;
+        }
+
         return match ($this->participation_role) {
             self::ROLE_BOTH, self::ROLE_AS_NEEDED => in_array($role, ['main', 'backup'], true),
             self::ROLE_MAIN => $role === 'main',

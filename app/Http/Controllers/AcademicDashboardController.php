@@ -28,7 +28,8 @@ final class AcademicDashboardController extends Controller
         $month = $request->query('month', max('2027-01', min('2027-12', $today->format('Y-m'))));
         abort_unless(is_string($month) && preg_match('/^2027-(0[1-9]|1[0-2])$/D', $month), 422);
 
-        $own = DB::table('kbm_plans')->where('created_by', $admin->getKey())->whereNull('published_at');
+        $own = DB::table('kbm_plans')->where('created_by', $admin->getKey())->whereNull('published_at')
+            ->whereNull('settings->period->from');
         $drafts = (clone $own)->orderByDesc('created_at')->orderByDesc('id')->get(['id', 'created_at']);
         $id = $requested ?? $drafts->first()?->id;
         $draft = null;

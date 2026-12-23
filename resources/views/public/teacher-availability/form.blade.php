@@ -1,4 +1,4 @@
-@extends('layouts.public')
+@extends(isset($onboarding) ? 'layouts.guru' : 'layouts.public')
 
 @section('title', 'Formulir Kesediaan MT/MS')
 
@@ -9,6 +9,11 @@
             <p class="text-sm font-bold uppercase tracking-[0.16em] text-emerald-600 dark:text-emerald-400">Program Tambahan Keilmuan</p>
             <h1 class="pkg-page-heading mt-2">Formulir Kesediaan MT/MS</h1>
             <p class="pkg-page-subheading">PKG Desa Panunggangan</p>
+            @isset($onboarding)
+                <p class="mt-3 font-bold">Lengkapi profil Guru Anda</p>
+                <p>Anda belum dapat dijadwalkan. Pilih kompetensi dan waktu Anda, lalu tanda tangani sendiri. Jika belum bersedia, keluar tanpa mengirim formulir.</p>
+                <form method="POST" action="{{ route('logout') }}">@csrf <button class="btn-secondary mt-2">Keluar</button></form>
+            @endisset
         </div>
     </header>
 
@@ -30,10 +35,14 @@
         </div>
     @endif
 
-    <form id="teacher-availability-form" method="POST" action="{{ route('public.teacher-availability.store') }}" class="space-y-6">
+    <form id="teacher-availability-form" method="POST" action="{{ route(isset($onboarding) ? 'guru.onboard.store' : 'public.teacher-availability.store') }}" class="space-y-6">
         @csrf
         <section class="pkg-card p-5 sm:p-6">
             <h2 class="text-lg font-bold text-gray-900 dark:text-white">Data Diri</h2>
+            @isset($onboarding)
+                <p>{{ $onboarding->name }} · {{ $onboarding->kelompokLabel() }} · {{ $onboarding->whatsapp }}</p>
+                <p>Jika data tidak sesuai, hubungi admin sebelum menandatangani.</p>
+            @else
             <div class="mt-5 grid gap-5 sm:grid-cols-2">
                 <div class="sm:col-span-2">
                     <label for="name" class="form-label">Nama lengkap</label>
@@ -54,6 +63,7 @@
                     <input id="whatsapp" name="whatsapp" type="tel" inputmode="tel" value="{{ old('whatsapp') }}" class="pkg-field w-full" placeholder="Contoh: 081234567890" maxlength="24" required>
                 </div>
             </div>
+            @endisset
         </section>
 
         <section class="pkg-card p-5 sm:p-6">
@@ -69,6 +79,7 @@
                             'as_needed' => 'Siap membantu sesuai kebutuhan',
                             'unavailable' => 'Saat ini belum memungkinkan',
                         ] as $value => $label)
+                            @continue(isset($onboarding) && $value === 'unavailable')
                             <label class="pkg-check">
                                 <input type="radio" name="participation_role" value="{{ $value }}" x-model="participation" @checked(old('participation_role') === $value) required>
                                 <span>{{ $label }}</span>
@@ -240,7 +251,6 @@ function teacherAvailabilityForm() {
 
     canvas.addEventListener('pointerdown', (event) => {
         drawing = true;
-        hasInk = true;
         canvas.setPointerCapture(event.pointerId);
         const currentPoint = point(event);
         context.beginPath();
@@ -252,6 +262,7 @@ function teacherAvailabilityForm() {
         const currentPoint = point(event);
         context.lineTo(currentPoint.x, currentPoint.y);
         context.stroke();
+        hasInk = true;
         event.preventDefault();
     });
     canvas.addEventListener('pointerup', finish);

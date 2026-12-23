@@ -16,6 +16,14 @@ class TeacherScheduleSession extends Model
 
     protected $casts = ['session_date' => 'date'];
 
+    public function scopeInSessionDays(\Illuminate\Database\Eloquent\Builder $query, string $first, string $last): void
+    {
+        // A date cast may persist midnight on SQLite. Include the whole final day
+        // without applying a function to the indexed column.
+        $until = \Carbon\CarbonImmutable::parse($last, 'Asia/Jakarta')->addDay()->toDateString();
+        $query->where('session_date', '>=', $first)->where('session_date', '<', $until);
+    }
+
     public function period(): BelongsTo
     {
         return $this->belongsTo(TeacherSchedulePeriod::class, 'period_id');

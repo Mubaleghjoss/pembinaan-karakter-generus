@@ -83,6 +83,14 @@
         html.sidebar-preload-closed .pkg-sidebar-overlay {
             display: none !important;
         }
+        .desk-columns {display:grid;gap:1.5rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
+        .desk-link {display:flex;align-items:center;justify-content:space-between;gap:.75rem;min-height:44px;overflow-wrap:anywhere}
+        .desk-link:hover,.desk-link[aria-current] {text-decoration:underline;font-weight:700}
+        .desk-group summary {display:list-item;min-height:44px}
+        .desk-link:focus-visible,.desk-group summary:focus-visible {outline:2px solid currentColor;outline-offset:-2px}
+        @media (prefers-reduced-motion: reduce) {
+            .pkg-sidebar,.pkg-portal-mobile-sheet,.pkg-portal-mobile-sheet *,#desk-search,.desk-link {transition:none!important;animation:none!important}
+        }
     </style>
 </head>
 <body class="h-full font-sans antialiased" x-data="{ 
@@ -105,6 +113,9 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
 @resize.window="if (window.innerWidth < 1024) sidebarCollapsed = true; else mobileMenuOpen = false">
     
     @auth
+    @php
+        $deskSearchEnabled = !empty($mobilePortal['admin_groups']) && Route::has('desk.search') && !auth('siswa')->check() && !auth('ortu')->check();
+    @endphp
     <div class="pkg-portal-shell flex max-w-full overflow-hidden">
         <!-- Mobile Overlay -->
         <div x-show="!sidebarCollapsed" @click="sidebarCollapsed = true" class="pkg-sidebar-overlay fixed inset-0 bg-black/50 z-40 lg:hidden" x-transition:enter="transition-opacity ease-out duration-200" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" x-transition:leave="transition-opacity ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"></div>
@@ -132,7 +143,7 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                     <span class="logo-text ml-3 text-lg font-bold text-gray-900 dark:text-white truncate">{{ $siteSettings['site_title'] ?? 'PKG' }}</span>
                 </a>
                 <!-- Collapse/Hide button - same icon for mobile & desktop -->
-                <button @click="sidebarCollapsed = true" class="p-2 rounded-md text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                <button aria-label="Tutup navigasi" @click="sidebarCollapsed = true" class="p-2 rounded-md text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
                     <svg class="w-5 h-5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7"/></svg>
                 </button>
             </div>
@@ -140,6 +151,9 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
             <!-- Navigation -->
             <nav class="flex-1 overflow-y-auto py-4 px-2" @click="if($event.target.closest('a[href]') && window.innerWidth < 1024) sidebarCollapsed = true">
                 <div class="space-y-1">
+                    @if(!empty($mobilePortal['admin_groups']))
+                        @include('layouts.partials.admin-groups', ['groups' => $mobilePortal['sheet_sections']])
+                    @else
                     @php
                         $pendingLaporanPenyaksianCountForSidebar = (int) ($pendingLaporanPenyaksianCount ?? 0);
                         $canAccessScheduleMenu = auth()->user()->isAdmin() || auth()->user()->hasPamongMenuAccess('jadwal');
@@ -574,6 +588,7 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                         <span class="nav-text">Halaman Publik</span>
                     </a>
                     @endif
+                    @endif
                 </div>
             </nav>
 
@@ -593,11 +608,14 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
             <header class="pkg-topbar relative z-[80] hidden h-16 shrink-0 items-center justify-between border-b px-4 lg:flex lg:px-6">
                 <!-- Left: Menu Button -->
                 <div class="flex items-center">
-                    <button @click="sidebarCollapsed = !sidebarCollapsed" class="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700">
+                    <button aria-label="Navigasi utama" :aria-expanded="(!sidebarCollapsed).toString()" @click="sidebarCollapsed = !sidebarCollapsed" class="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700">
                         <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
                     </button>
                 </div>
                 
+                @if($deskSearchEnabled)
+                    <button type="button" class="btn-secondary" data-desk-open aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">Cari orang atau agenda · Ctrl+K</button>
+                @endif
                 <!-- Right: User Menu -->
                 <div class="flex items-center space-x-3">
                     <x-pwa-push-control
@@ -678,6 +696,9 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
             </main>
         </div>
     </div>
+    @if($deskSearchEnabled)
+        @include('layouts.partials.desk-search')
+    @endif
     @else
     <!-- Guest Content -->
     <div class="min-h-screen">

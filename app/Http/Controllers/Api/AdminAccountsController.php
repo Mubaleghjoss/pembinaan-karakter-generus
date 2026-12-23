@@ -15,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AdminAccountsController extends Controller
@@ -223,31 +224,82 @@ class AdminAccountsController extends Controller
             && (! is_string($expected) || trim($expected) === ''))) {
             throw ValidationException::withMessages(['current_username' => 'Konfirmasikan nama pengguna dalam JSON.']);
         }
-        if ($role === 'guru') {
-            $temporary = DB::transaction(function () use ($id, $expected, $actor) {
-                $account = $this->accounts('guru')->lockForUpdate()->findOrFail($id);
+        $temporary = $role === 'guru' ? null : bin2hex(random_bytes(24));
+        $generated = $this->applyPassword($actor, $role, $id, $expected,
+            $temporary === null ? null : Hash::make($temporary), verified: true);
+
+        return $this->temporaryPasswordResponse($temporary ?? $generated);
+    }
+
+    public function setPassword(Request $request, string $role, string $id)
+    {
+        // Never use normalized input for credentials or the exact identity comparison.
+        $hasQuery = $request->query->count() !== 0;
+        foreach (['new_password', 'admin_password', 'new_password_confirmation'] as $key) {
+            $request->query->remove($key);
+            $request->request->remove($key);
+            if ($request->isJson()) $request->json()->remove($key);
+        }
+        $this->authorizeAdmin($request);
+        $body = $request->isJson() ? json_decode($request->getContent(), true) : null;
+        $expected = $body['current_username'] ?? null;
+        $password = $body['new_password'] ?? null;
+        $invalidBody = $hasQuery || !is_array($body) || array_diff(array_keys($body), ['current_username', 'new_password']);
+        unset($body);
+        if (!is_string($expected) || Str::trim($expected) === '') {
+            throw ValidationException::withMessages(['current_username' => 'Kirim nama pengguna saat ini dalam JSON.']);
+        }
+        if ($invalidBody || !is_string($password) || strlen($password) > 72 || mb_strlen($password) < 8
+            || str_contains($password, "\0") || Str::trim($password) === ''
+            || Str::lower(Str::trim($password)) === Str::lower(Str::trim($expected))) {
+            throw ValidationException::withMessages(['new_password' => 'Gunakan 8 karakter hingga 72 byte, berbeda dari nama pengguna.']);
+        }
+        $hash = Hash::make($password);
+        unset($password);
+        $this->applyPassword($request->user(), $role, $id, $expected, $hash, verified: false);
+
+        return response()->json(['data' => ['updated' => true]])->header('Cache-Control', 'private, no-store');
+    }
+
+    private function lockSessionAdmin(User $actor): User
+    {
+        $current = User::query()->lockForUpdate()->find($actor->getKey());
+        abort_unless($current && $current->isActive(), 403);
+        $current->setRelation('role', $current->role()->lockForUpdate()->first());
+        abort_unless($current->isAdmin(), 403);
+        // A persisted Sanctum token may have been revoked since authentication.
+        $tokenId = $actor->currentAccessToken()->id ?? null;
+        if ($tokenId !== null) {
+            $token = $current->tokens()->whereKey($tokenId)->lockForUpdate()->first();
+            abort_unless($token && !$token->expires_at?->isPast(), 401);
+        }
+        return $current;
+    }
+
+    /** A null hash requests the legacy Guru-generated temporary credential. */
+    private function applyPassword(User $actor, string $role, string $id, ?string $expected, ?string $hash, bool $verified): ?string
+    {
+        return DB::transaction(function () use ($role, $id, $hash, $actor, $expected, $verified) {
+            if (!$verified) $actor = $this->lockSessionAdmin($actor);
+            $account = $this->accounts($role)->lockForUpdate()->findOrFail($id);
+            if ($role === 'guru') {
                 $account->setRelation('role', $account->role()->lockForUpdate()->first());
                 abort_unless($account->isGuru(), 404);
-                abort_unless($account->username === $expected, 409, 'Identitas berubah. Muat ulang daftar akun.');
-                $this->ensureUnique($account, 'guru', $expected);
-
-                $this->audit->record($actor, 'guru', $account->getKey(), true);
-                return app(TeacherAccountReset::class)->reset($account);
-            }, 3);
-
-            return $this->temporaryPasswordResponse($temporary);
-        }
-        $temporary = bin2hex(random_bytes(24));
-        $hash = Hash::make($temporary);
-        DB::transaction(function () use ($role, $id, $hash, $actor, $expected) {
-            $account = $this->accounts($role)->lockForUpdate()->findOrFail($id);
+            }
             $login = (string) $account->{self::LOGIN[$role]};
             abort_if($expected !== null && $expected !== $login, 409, 'Identitas berubah. Muat ulang daftar akun.');
             $this->ensureUnique($account, $role, $login);
+            if ($role === 'guru') {
+                $this->audit->record($actor, $role, $account->getKey(), $verified);
+                $reset = app(TeacherAccountReset::class);
+                if ($hash === null) return $reset->reset($account);
+                $reset->applyHash($account, $hash);
+                return null;
+            }
             $column = $role === 'ortu' ? 'ortu_password' : 'password';
             $plain = $account instanceof User ? 'plain_password' : $column.'_plain';
             $account->newModelQuery()->whereKey($account->getKey())->update([$column => $hash, $plain => null]);
-            $this->audit->record($actor, $role, $account->getKey(), true);
+            $this->audit->record($actor, $role, $account->getKey(), $verified);
             if ($account instanceof User) {
                 $account->tokens()->delete();
                 return;
@@ -262,7 +314,6 @@ class AdminAccountsController extends Controller
                 if ($ids) $account->tokens()->whereIn('id', $ids)->delete();
             });
         }, 3);
-        return $this->temporaryPasswordResponse($temporary);
     }
 
     private function temporaryPasswordResponse(string $temporary)

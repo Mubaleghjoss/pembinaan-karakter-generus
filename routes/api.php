@@ -81,6 +81,22 @@ Route::prefix('v1')->group(function () {
 
 // Protected routes
 Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
+    Route::prefix('kbm')->middleware('throttle:60,1,kbm-ops:')->group(function () {
+        Route::get('availability', [\App\Http\Controllers\Api\MobileAvailabilityController::class, 'show']);
+        Route::patch('availability', [\App\Http\Controllers\Api\MobileAvailabilityController::class, 'update']);
+        Route::put('assignments/{id}/response', [\App\Http\Controllers\Api\MobileDutyController::class, 'respond'])->whereNumber('id');
+        Route::get('replacements', [\App\Http\Controllers\Api\MobileDutyController::class, 'index']);
+        Route::post('replacements', [\App\Http\Controllers\Api\MobileDutyController::class, 'store']);
+        Route::get('revisions', [\App\Http\Controllers\Api\MobileRevisionController::class, 'index']);
+        Route::post('revisions', [\App\Http\Controllers\Api\MobileRevisionController::class, 'store']);
+        Route::get('periods', [\App\Http\Controllers\Api\MobilePeriodController::class, 'index']);
+        Route::post('periods', [\App\Http\Controllers\Api\MobilePeriodController::class, 'generate'])->middleware('throttle:10,1,kbm-generate:');
+        Route::post('periods/{id}/publish', [\App\Http\Controllers\Api\MobilePeriodController::class, 'publish'])->whereUuid('id');
+        Route::get('activities', [\App\Http\Controllers\Api\MobileActivityController::class, 'index']);
+        Route::post('activities', [\App\Http\Controllers\Api\MobileActivityController::class, 'store']);
+        Route::patch('activities/{id}', [\App\Http\Controllers\Api\MobileActivityController::class, 'update'])->whereUuid('id');
+        Route::get('inbox', [\App\Http\Controllers\Api\MobileKbmInboxController::class, 'index']);
+    });
     Route::prefix('kbm')->controller(KbmController::class)->group(function () {
         Route::get('reports', 'reports')->middleware('throttle:30,1');
         Route::post('rapor', 'rapor')->middleware('throttle:30,1');
@@ -110,6 +126,9 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     // Authentication
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+    Route::get('/account/profile', [\App\Http\Controllers\Api\MobileSelfProfileController::class, 'show']);
+    Route::patch('/account/profile', [\App\Http\Controllers\Api\MobileSelfProfileController::class, 'update'])
+        ->middleware('throttle:20,1,self-profile:');
     Route::post('/refresh', [AuthController::class, 'refresh']);
     Route::post('/change-password', [AuthController::class, 'changePassword']);
 
@@ -186,6 +205,9 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
     Route::get('/materi/folders', [MateriController::class, 'folders']);
     Route::get('/materi/{materi}', [MateriController::class, 'show']);
 
+    Route::get('/admin/teacher-profiles', [\App\Http\Controllers\Api\MobileTeacherAccountsController::class, 'index']);
+    Route::post('/admin/teacher-profiles', [\App\Http\Controllers\Api\MobileTeacherAccountsController::class, 'store'])
+        ->middleware('throttle:10,1,teacher-accounts:');
     Route::prefix('admin')->controller(AdminAccountsController::class)->group(function () {
         Route::get('capabilities', 'capabilities');
         Route::prefix('accounts/{role}')->where(['role' => 'pamong|siswa|ortu|guru', 'id' => '[0-9]+'])->group(function () {
@@ -193,6 +215,7 @@ Route::prefix('v1')->middleware(['auth:sanctum'])->group(function () {
             Route::patch('{id}', 'rename')->where('role', 'pamong|siswa|ortu')->middleware('throttle:30,1,account-rename:');
             Route::post('{id}/reset-password', 'resetPassword')->middleware('throttle:10,1,account-reset:');
             Route::post('{id}/reset-verified', 'resetVerified')->middleware('throttle:10,1,account-reset:');
+            Route::post('{id}/set-password', 'setPassword')->middleware('throttle:10,1,account-set-password:');
         });
     });
 

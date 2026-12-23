@@ -333,13 +333,22 @@ class TeacherPortalController extends Controller
     public function updateInitialPassword(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'password' => ['required', 'confirmed', Password::defaults()],
+            'password' => ['required', 'string', 'confirmed', Password::defaults()],
         ]);
-        $request->user()->update([
-            'password' => Hash::make($validated['password']),
-            'must_change_password' => false,
-            'password_changed_at' => now(),
-        ]);
+        DB::transaction(function () use ($request, $validated) {
+            $user = $request->user()->newQuery()->lockForUpdate()->findOrFail($request->user()->id);
+            abort_unless($user->isGuru() && $user->must_change_password && $user->isActive() && !$user->isLocked(), 403);
+            if (Hash::check($validated['password'], $user->password)) {
+                throw ValidationException::withMessages(['password' => 'Gunakan password yang berbeda dari password awal.']);
+            }
+            $user->update([
+                'password' => Hash::make($validated['password']),
+                'must_change_password' => false,
+                'password_changed_at' => now(),
+            ]);
+        });
+        $request->user()->refresh();
+        $request->session()->regenerate();
 
         return redirect()->route('guru.dashboard')->with('success', 'Password baru tersimpan. Selamat datang di Portal Guru.');
     }

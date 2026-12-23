@@ -38,7 +38,8 @@ final class AcademicBalanceController extends KbmController
         abort_if($month !== null && !is_string($month), 422);
         try {
             $result = DB::transaction(function () use ($id, $user, $month, $save, $request, $balance) {
-                $query = DB::table('kbm_plans')->where('created_by', $user->id)->where('id', $id);
+                $query = DB::table('kbm_plans')->where('created_by', $user->id)->where('id', $id)
+                    ->whereNull('settings->period->from');
                 $plan = ($save ? $query->lockForUpdate() : $query)->first();
                 abort_unless($plan, 404);
                 abort_if($plan->published_at, 409, 'Draf sudah terbit.');

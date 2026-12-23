@@ -109,6 +109,11 @@ class TeacherSchedulePlanner
         ?int $actorId = null,
         ?string $overloadReason = null
     ): TeacherScheduleAssignment {
+        if ($teacher->pendingStatement()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'teacher_profile_id' => 'Guru belum menyelesaikan pernyataan kesediaan.',
+            ]);
+        }
         $token = Str::random(64);
 
         return TeacherScheduleAssignment::create([

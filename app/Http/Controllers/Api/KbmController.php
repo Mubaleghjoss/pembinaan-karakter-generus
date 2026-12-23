@@ -68,10 +68,11 @@ class KbmController extends Controller
         return ['data' => array_values(array_map(fn ($item) => ['title'=>\App\Services\KbmEvidence::display($item['title'])] + $item, $targets->catalog()))];
     }
 
-    private function ownPlans(Request $request): \Illuminate\Database\Query\Builder
+    protected function ownPlans(Request $request): \Illuminate\Database\Query\Builder
     {
         abort_unless($this->role($request) === 'admin', 403);
-        return DB::table('kbm_plans')->where('created_by', $this->actor($request)->id);
+        return DB::table('kbm_plans')->where('created_by', $this->actor($request)->id)
+            ->whereNull('settings->period->from');
     }
 
     public function drafts(Request $request): \Illuminate\Http\JsonResponse
@@ -544,7 +545,7 @@ class KbmController extends Controller
     protected function listing(Request $request, ?string $id, bool $shared, bool $summary = false): array
     {
         $role = $this->role($request);
-        $input = $request->validate(['month' => ['sometimes', 'date_format:Y-m', 'starts_with:2027-']]);
+        $input = $request->validate(['month' => ['sometimes', 'date_format:Y-m', 'starts_with:2026-12,2027-']]);
         [$rows, $grades] = $this->visible($request, $shared ? 'shared' : $role, $id, $id ? null : ($input['month'] ?? null));
         $entries = $shared || $summary ? [] : DB::table('kbm_journals')->where($this->owner($request))->where('role', $role)
             ->whereIn('lesson_id', $rows->pluck('uuid'))->pluck('entry', 'lesson_id');
@@ -552,18 +553,25 @@ class KbmController extends Controller
         foreach (DB::table('kbm_plans')->whereIn('id',$rows->pluck('plan_id')->filter()->unique())->pluck('settings') as $json) {
             $rooms += json_decode($json,true)['published_rooms'] ?? [];
         }
-        $data = $rows->map(function ($row) use ($grades, $entries, $shared, $summary, $rooms) {
+        $profile = !$shared && $role === 'guru' ? $this->actor($request)->teacherProfile->id : null;
+        $data = $rows->map(function ($row) use ($grades, $entries, $shared, $summary, $rooms, $profile) {
+            $own = $profile ? $row->assignments->firstWhere('teacher_profile_id', $profile) : null;
             $grades = array_values(array_intersect($grades, KbmGroups::grades($row->rombel)));
             $main = $row->mainAssignment();
+            $date = $row->session_date->toDateString();
+            $start = substr(KbmPlanner::clock($row->start_time), 0, 5);
             $targets = array_values(array_filter(json_decode($row->targets ?? '[]', true), fn ($t) => in_array($t['grade'], $grades, true)));
             $positions = $row->minutes ? KbmTargets::positions(json_decode($row->minutes, true), $targets,
                 $grades) : [];
             return [
-                'id' => $row->uuid, 'date' => $row->session_date->toDateString(), 'semester' => $row->session_date->month > 6 ? 1 : 2,
-                'grades' => $grades, 'rombel' => $row->rombel, 'start_time' => substr($row->start_time, 0, 5), 'end_time' => substr($row->end_time, 0, 5),
+                'id' => $row->uuid, 'date' => $date, 'semester' => $row->session_date->month > 6 ? 1 : 2,
+                'grades' => $grades, 'rombel' => $row->rombel, 'start_time' => $start, 'end_time' => substr($row->end_time, 0, 5),
                 'teacher' => $main?->confirmation_status === 'declined' ? null : $main?->teacher?->publicDisplayName(),
                 'positions' => $shared ? array_map(fn ($p) => ['pos' => $p['pos'], 'minutes' => $p['minutes']], $positions) : $positions,
-            ] + (isset($rooms[$row->uuid]) ? ['room'=>$rooms[$row->uuid]] : []) + ($shared || $summary ? [] : [
+            ] + ($own ? [
+                'assignment_id' => (int) $own->id, 'confirmation_status' => $own->confirmation_status,
+                'expected_date' => $date, 'expected_start_time' => $start,
+            ] : []) + (isset($rooms[$row->uuid]) ? ['room'=>$rooms[$row->uuid]] : []) + ($shared || $summary ? [] : [
                 'targets' => array_map([KbmAcademic::class,'present'], $targets),
                 'can_submit' => $this->available($row),
                 'journal' => isset($entries[$row->uuid]) ? json_decode(Crypt::decryptString($entries[$row->uuid]), true) : null,

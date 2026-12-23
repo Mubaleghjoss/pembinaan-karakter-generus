@@ -3,18 +3,25 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AttendanceSchedule;
 use App\Models\Karakter;
 use App\Models\Presensi;
 use App\Models\ScheduleReminder;
 use App\Models\Siswa;
 use App\Models\SiswaKarakterChecklist;
+use App\Models\TeacherScheduleSession;
 use App\Models\TracerKarakter;
 use App\Models\User;
+use App\Services\KbmGroups;
+use App\Services\KbmPlanner;
+use App\Services\KbmTargets;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class CalendarController extends Controller
 {
@@ -35,12 +42,15 @@ class CalendarController extends Controller
         }
 
         [$actor, $scope] = $this->actorScope($request);
-        $events = [
+        $owner = $request->user();
+        // Guru is never entitled to the staff-wide summaries or reminders.
+        $events = $owner instanceof User && $owner->isGuru() ? [] : [
             ...$this->attendanceEvents($request, $start, $end),
             ...$this->pkgTaskEvents($request, $start, $end),
             ...$this->characterEvents($request, $start, $end),
             ...$this->scheduleEvents($request, $start, $end),
         ];
+        $events = array_merge($events, $this->scopedSchedules($owner, $start, $end));
         usort($events, fn (array $left, array $right) => [$left['start'], $left['title']] <=> [$right['start'], $right['title']]);
 
         return response()->json([
@@ -52,7 +62,7 @@ class CalendarController extends Controller
                 'actor' => $actor,
                 'scope' => $scope,
             ],
-        ]);
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     /**
@@ -281,6 +291,142 @@ class CalendarController extends Controller
                 ];
             })
             ->all();
+    }
+
+    public function scopedSchedules(User|Siswa $owner, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $token = $owner->currentAccessToken();
+        if (! $owner->isActive() || ! $token instanceof PersonalAccessToken) {
+            return [];
+        }
+        if ($owner instanceof Siswa) {
+            if ($token->can('siswa') === $token->can('ortu')) {
+                return [];
+            }
+            $audience = $token->can('ortu') ? 'ortu' : 'siswa';
+            $grades = array_intersect(KbmTargets::GRADES, [$owner->school_grade]);
+        } else {
+            if ($owner->isLocked() || $owner->must_change_password || ! $token->can($owner->isGuru() ? 'kbm:guru' : '*')) {
+                return [];
+            }
+            $audience = match (true) {
+                $owner->isAdmin() => 'admin',
+                $owner->isTeacher() => 'pamong',
+                $owner->isPengurusPkg() => 'pengurus',
+                $owner->isGuru() && $owner->teacherProfile?->is_active => 'guru',
+                default => null,
+            };
+            if (! $audience) {
+                return [];
+            }
+            $grades = match ($audience) {
+                'pamong' => array_intersect(KbmTargets::GRADES, Siswa::active()->assignedTo($owner->id)->distinct()->pluck('school_grade')->all()),
+                'admin', 'guru' => KbmTargets::GRADES,
+                default => [],
+            };
+        }
+
+        $events = $audience === 'siswa' ? $this->attendanceWindows($start, $end) : [];
+        // New feeds require a persisted mobile token, not a transient session.
+        if ($token->getKey()) {
+            $activities = DB::table('kbm_activities')->whereNull('cancelled_at')
+                ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
+                ->whereJsonContains('audiences', $audience)
+                ->where(fn ($q) => $q->whereNull('grade')->orWhereIn('grade', $grades))->get();
+            foreach ($activities as $row) {
+                $from = KbmPlanner::clock($row->start_time);
+                $until = KbmPlanner::clock($row->end_time);
+                $monthly = $row->type === 'pkg_monthly';
+                // Never activate/replace a web attendance schedule for a calendar entry.
+                // Prefer the targeted record over the generic matching attendance window.
+                if ($monthly) {
+                    unset($events["pkg-monthly-{$row->date}-$from-$until"]);
+                }
+                $id = 'activity-'.$row->id;
+                $events[$id] = [
+                    'id' => $id, 'type' => $row->type, 'title' => $row->title,
+                    'start' => $row->date.'T'.$from, 'end' => $row->date.'T'.$until,
+                    'all_day' => false, 'color' => $monthly ? '#0D9488' : '#7C3AED',
+                    'details' => ['location' => $row->location, 'revision' => (int) $row->revision,
+                        'open_time' => substr($from, 0, 5), 'close_time' => substr($until, 0, 5)],
+                ];
+            }
+        } elseif ($audience !== 'siswa') {
+            return [];
+        }
+        if ($grades) {
+            $events += $this->publishedSessions($grades, $audience === 'guru' ? $owner->teacherProfile->id : null, $start, $end);
+        }
+        return array_values($events);
+    }
+
+    private function attendanceWindows(CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $events = [];
+        // Monthly PKG uses dated attendance windows, not undated default schedules.
+        $windows = AttendanceSchedule::query()
+            ->where('is_active', true)
+            ->whereIn('target_audience', [AttendanceSchedule::TARGET_ALL, AttendanceSchedule::TARGET_SISWA])
+            ->where(fn ($q) => $q->whereNotNull('start_date')->orWhereNotNull('end_date'))
+            ->overlappingDateRange($start, $end)
+            ->get(['start_date', 'end_date', 'days', 'open_time', 'close_time']);
+        foreach ($windows as $window) {
+            $first = ($window->start_date ?? $window->end_date)->toDateString();
+            $last = ($window->end_date ?? $window->start_date)->toDateString();
+            $open = $window->open_time->format('H:i:s');
+            $close = $window->close_time->format('H:i:s');
+            for ($day = $start; $day <= $end; $day = $day->addDay()) {
+                $date = $day->toDateString();
+                if ($date < $first || $date > $last || ($window->days && ! in_array(strtolower($day->format('l')), $window->days, true))) {
+                    continue;
+                }
+                $id = "pkg-monthly-$date-$open-$close";
+                $events[$id] = [
+                    'id' => $id, 'title' => 'PKG Bulanan Generus', 'type' => 'pkg_monthly',
+                    'start' => $date.'T'.$open, 'end' => $date.'T'.$close,
+                    'all_day' => false, 'color' => '#0D9488',
+                    'details' => ['open_time' => substr($open, 0, 5), 'close_time' => substr($close, 0, 5)],
+                ];
+            }
+        }
+
+        return $events;
+    }
+
+    private function publishedSessions(array $grades, ?int $teacherId, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $events = [];
+
+        // Mirror KbmController::visible, not the shared, cross-grade schedule response.
+        $sessions = TeacherScheduleSession::query()
+            ->leftJoin('kbm_lessons as lesson', 'lesson.session_id', '=', 'teacher_schedule_sessions.id')
+            ->where('status', 'scheduled')
+            ->whereHas('period', fn ($q) => $q->where('status', 'published'))
+            ->inSessionDays($start->toDateString(), $end->toDateString())
+            ->where(fn ($q) => $q->whereNotNull('lesson.id')->orWhere(fn ($legacy) => $legacy
+                ->whereIn('rombel', ['smp', 'sma'])
+                ->whereHas('assignments', fn ($a) => $a->where('role', 'main')->where('confirmation_status', '!=', 'declined'))))
+            ->when($teacherId, fn ($q) => $q->whereHas('assignments', fn ($a) => $a
+                ->where('teacher_profile_id', $teacherId)->where('confirmation_status', '!=', 'declined')))
+            ->get(['session_date', 'start_time', 'end_time', 'rombel']);
+        foreach ($sessions as $session) {
+            $matched = array_values(array_intersect($grades, KbmGroups::grades($session->rombel)));
+            if (! $matched) {
+                continue;
+            }
+            $date = $session->session_date->toDateString();
+            $from = KbmPlanner::clock($session->start_time);
+            $until = KbmPlanner::clock($session->end_time);
+            $id = "kbm-$date-$from-$until-{$session->rombel}";
+            $events[$id] = [
+                'id' => $id, 'title' => 'KBM Generus', 'type' => 'kbm',
+                'start' => $date.'T'.$from, 'end' => $date.'T'.$until,
+                'all_day' => false, 'color' => '#2563EB',
+                'details' => ['school_grade' => count($matched) === 1 ? $matched[0] : null, 'rombel' => $session->rombel],
+            ];
+        }
+
+        return array_values($events);
     }
 
     private function attendanceColor(string $status): string

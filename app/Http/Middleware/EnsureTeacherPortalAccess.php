@@ -11,8 +11,23 @@ class EnsureTeacherPortalAccess
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $user = $request->user()?->loadMissing('role', 'teacherProfile');
+        $user = $request->user()?->load('role');
         abort_unless($user, 401);
+        $profile = $user->teacherProfile()->first();
+        $user->setRelation('teacherProfile', $profile);
+        if ($profile?->pendingStatement()) {
+            abort_unless($user->isGuru() && $user->role?->is_active && $user->isActive() && !$user->isLocked(), 403);
+            if ($user->must_change_password) {
+                return $request->routeIs('guru.password.initial', 'guru.password.initial.update')
+                    ? $next($request) : redirect()->route('guru.password.initial');
+            }
+            if ($request->routeIs('guru.onboard', 'guru.onboard.store')) {
+                return $next($request);
+            }
+            abort_unless($request->isMethod('GET') || $request->isMethod('HEAD'), 403);
+            return redirect()->route('guru.onboard');
+        }
+        abort_if($request->routeIs('guru.onboard', 'guru.onboard.store'), 403);
         abort_unless(
             $user->hasAnyRole([
                 User::ROLE_ADMIN,
