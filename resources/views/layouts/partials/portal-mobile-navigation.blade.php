@@ -17,7 +17,7 @@
         default => 'grid-cols-6',
     };
     $favoriteConfig = $mobilePortal['favorites'] ?? null;
-    $showFavorites = $favoriteConfig && ! request()->routeIs('dashboard');
+    $showFavorites = $favoriteConfig && empty($mobilePortal['admin_groups']) && ! request()->routeIs('dashboard');
 @endphp
 
 <header class="pkg-portal-mobile-header lg:hidden">

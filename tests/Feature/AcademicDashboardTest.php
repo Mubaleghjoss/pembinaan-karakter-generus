@@ -103,9 +103,11 @@ class AcademicDashboardTest extends TestCase
         $home = $this->actingAs($this->staff())->get(route('dashboard'))->assertOk()
             ->assertSee('Kegiatan inti Admin')->assertSee('Baca Qur’an')->assertSee('id="antrean"', false);
         foreach (['tugas-pkg.index', 'tugas-pkg.verification', 'quran.index', 'presensi.index',
-            'materi.index', 'academic.dashboard', 'siswa.index', 'calendar.index', 'staff.kbm.wizard'] as $link) {
+            'materi.index', 'academic.dashboard', 'siswa.index', 'calendar.index', 'desk.calendar'] as $link) {
             $home->assertSee(route($link));
         }
+        $this->get(route('desk.calendar', ['month' => '2027-01']))->assertOk()
+            ->assertSee('aria-label="Menu terkait"', false)->assertSee(route('staff.kbm.wizard'));
         $this->get(route('staff.kbm.wizard'))->assertOk()->assertSeeInOrder([
             '1. Kelas & ruang', '2. Guru & kesediaan', '3. Kalender & jadwal', '4. Materi & RPP',
             '5. Plotting otomatis', '6. Periksa & terbitkan', 'Buat draf dan pratinjau',
@@ -117,15 +119,22 @@ class AcademicDashboardTest extends TestCase
     {
         $this->get('/akademik')->assertRedirect();
         $admin = $this->staff();
-        $this->actingAs($admin)->get('/akademik')->assertOk()->assertSee('>Akademik</span>', false);
+        $this->actingAs($admin)->get('/akademik')->assertOk()->assertSee('Kegiatan & KBM');
         $menu = app(OperationalMobileNavigation::class);
-        $sections = collect($menu->build($admin, Request::create('/akademik'))['sheet_sections']);
-        $academic = $sections->sole('label', 'Akademik')['items'];
+        $request = Request::create('/akademik');
+        $route = app('router')->getRoutes()->match($request);
+        $request->setRouteResolver(static fn () => $route);
+        $navigation = $menu->build($admin, $request);
+        $sections = collect($navigation['sheet_sections']);
+        $academic = $sections->sole('label', 'Kegiatan & KBM')['items'];
         $urls = $sections->pluck('items')->flatten(1)->pluck('url');
         foreach ($academic as $item) {
             $this->assertSame(1, $urls->filter(fn ($url) => $url === $item['url'])->count());
         }
-        $this->assertContains(route('academic.dashboard'), array_column($academic, 'url'));
+        $this->assertSame([route('desk.calendar')], array_column($academic, 'url'));
+        $this->assertTrue($academic[0]['active']);
+        $this->assertNotContains(route('academic.dashboard'), $urls);
+        $this->assertSame(route('academic.dashboard'), collect($navigation['admin_tabs'])->sole('active', true)['url']);
         $pamong = $this->staff(User::ROLE_TEACHER);
         PamongPermission::create(['user_id' => $pamong->id, 'menu_permissions' => ['materi', 'teacher_scheduling'], 'crud_permissions' => []]);
         $sections = collect($menu->build($pamong->fresh('role'), Request::create('/dashboard'))['sheet_sections']);

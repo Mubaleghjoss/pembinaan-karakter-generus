@@ -25,8 +25,8 @@ class OperationalMobileNavigation
     {
         $links = [
             'academic_dashboard' => ['Dashboard Akademik', 'home', 'academic.dashboard', 'academic.dashboard'],
-            'kbm_wizard' => ['Susun Jadwal KBM', 'calendar', 'staff.kbm.wizard', ['staff.kbm.wizard', 'staff.kbm.review', 'staff.kbm.balance', 'staff.kbm.rpp']],
-            'kbm_schedule' => ['Jadwal KBM', 'calendar', 'staff.kbm.index', ['staff.kbm.index', 'staff.kbm.show']],
+            'kbm_wizard' => ['Susun Jadwal KBM', 'calendar', 'staff.kbm.wizard', ['staff.kbm.wizard', 'staff.kbm.review', 'staff.kbm.balance*', 'staff.kbm.rpp', 'staff.kbm.draft', 'staff.kbm.release']],
+            'kbm_schedule' => ['Jadwal KBM', 'calendar', 'staff.kbm.index', ['staff.kbm.index', 'staff.kbm.show', 'staff.kbm.journal', 'staff.kbm.duty', 'staff.kbm.contact']],
             'teacher_planning' => ['Pendataan & Jadwal Guru', 'calendar', 'teacher-planning.index', 'teacher-planning.*'],
             'substitutions' => ['Persetujuan Guru Pengganti', 'check', 'academic.substitutions', 'academic.substitutions*'],
             'curriculum' => ['Target Kurikulum', 'book', 'materi-targets.index', 'materi-targets.*'],
@@ -35,7 +35,7 @@ class OperationalMobileNavigation
             'rpp_journals' => ['Jurnal RPP', 'journal', 'materi-rpp-journals.index', 'materi-rpp-journals.*'],
             'kbm_attendance' => ['Presensi KBM', 'attendance', 'staff.kbm.attendance', 'staff.kbm.attendance*'],
             'academic_monitor' => ['Monitoring & Ekspor', 'report', 'academic.monitor', 'academic.monitor*'],
-            'kbm_report' => ['Laporan KBM', 'report', 'staff.kbm.report', 'staff.kbm.report'],
+            'kbm_report' => ['Laporan KBM', 'report', 'staff.kbm.report', ['staff.kbm.report', 'staff.kbm.rapor']],
             'admin_accounts' => ['Akun Admin', 'users', 'users.index', 'users.*'],
         ];
 
@@ -115,10 +115,11 @@ class OperationalMobileNavigation
 
         $add($isAdmin ? 'Meja kerja' : 'Data Utama', 'dashboard', 'Dashboard', 'home', route('dashboard'), $request->routeIs('dashboard'), $can('dashboard'));
         if ($isAdmin && ! auth('siswa')->check() && ! auth('ortu')->check()) {
-            foreach (['people' => ['Data & Akun', 'users'], 'calendar' => ['Kalender kerja', 'calendar'], 'attendance' => ['Presensi kegiatan', 'calendar'], 'reports' => ['Laporan', 'report']] as $key => [$label, $icon]) {
+            foreach (['people' => ['Data & Akun', 'users'], 'calendar' => ['Kalender kerja', 'calendar'], 'attendance' => ['Presensi kegiatan', 'attendance'], 'reports' => ['Laporan', 'report']] as $key => [$label, $icon]) {
                 $route = 'desk.'.$key;
                 if (\Illuminate\Support\Facades\Route::has($route)) {
-                    $add('Meja kerja', 'desk_'.$key, $label, $icon, route($route), $request->routeIs($route), true);
+                    $active = $request->routeIs($route, $route.'.*') || ($key === 'people' && $request->routeIs('desk.guru.*'));
+                    $add('Meja kerja', 'desk_'.$key, $label, $icon, route($route), $active, true);
                 }
             }
         }
@@ -142,19 +143,22 @@ class OperationalMobileNavigation
 
         $add('Akademik', 'kbm_schedule', 'Jadwal KBM', 'calendar', route('staff.kbm.index'), $request->routeIs('staff.kbm.index', 'staff.kbm.show'), ! $isAdmin && $canJournal);
         $add('Presensi', 'attendance_helper', 'Bantu Isi Presensi', 'attendance', route('manual-attendance.helper'), $request->routeIs('manual-attendance.helper'), $canManualAttendance && $user->hasPamongCrudPermission('manual_attendance', 'create'));
-        $add('Presensi', 'attendance', 'Presensi Siswa', 'attendance', route('presensi.index'), $request->routeIs('presensi.index') && $request->query('tab') !== 'input', $canGeneralAttendance);
+        $inputTab = $request->routeIs('presensi.index') && $request->query('tab') === 'input';
+        $scheduleTab = $isAdmin && $request->routeIs('presensi.index') && $request->query('tab') === 'jadwal';
+        $attendanceActive = $request->routeIs($isAdmin ? 'presensi.*' : 'presensi.index') && ! $inputTab && ! $scheduleTab;
+        $add('Presensi', 'attendance', 'Presensi Siswa', 'attendance', route('presensi.index'), $attendanceActive, $canGeneralAttendance);
         $add(
             'Presensi',
             'manual_attendance',
             'Input Manual',
             'check',
             route('presensi.index', ['tab' => 'input']).'#input',
-            ($request->routeIs('manual-attendance.*') && ! $request->routeIs('manual-attendance.helper')) || ($request->routeIs('presensi.index') && $request->query('tab') === 'input'),
+            ($request->routeIs('manual-attendance.*') && ! $request->routeIs('manual-attendance.helper')) || $inputTab,
             $canManualAttendance && $canGeneralAttendance
         );
         $add('Presensi', 'attendance_points', 'Poin Kehadiran', 'check', route('cek-kehadiran.index'), $request->routeIs('cek-kehadiran.*'), $can('cek_kehadiran'));
         $add('Presensi', 'pamong_attendance', 'Presensi Pamong', 'attendance', route('pamong-presensi.index'), $request->routeIs('pamong-presensi.*'), $can('pamong_presensi'));
-        $add('Presensi', 'attendance_schedule', 'Jadwal Presensi', 'calendar', route('attendance-schedule.index'), $request->routeIs('attendance-schedule.*'), $canSchedule);
+        $add('Presensi', 'attendance_schedule', 'Jadwal Presensi', 'calendar', route('attendance-schedule.index'), $request->routeIs('attendance-schedule.*') || $scheduleTab, $canSchedule);
         $add('Presensi', 'qr', 'QR Code', 'qr', route('qr.generate'), $request->routeIs('qr.*'), $can('qr_generate'));
         $add('Presensi', 'calendar', 'Kalender', 'calendar', route('calendar.index'), $request->routeIs('calendar.*'), $canCalendar);
 
@@ -171,8 +175,9 @@ class OperationalMobileNavigation
             ! $isAdmin && $canJournal,
             $journalBadge
         );
-        $add('Konten & Komunikasi', 'chat', 'Chat', 'chat', route('pamong.chat.index'), $request->routeIs('pamong.chat.*'), $can('chat'), $chatBadge);
-        $add('Konten & Komunikasi', 'group_chat', 'Grup Chat', 'chat', route('group-chat.index'), $request->routeIs('group-chat.*'), $can('group_chat'), $chatBadge);
+        $groupTab = $isAdmin && $request->routeIs('pamong.chat.index') && $request->query('tab') === 'grup';
+        $add('Konten & Komunikasi', 'chat', 'Chat', 'chat', route('pamong.chat.index'), $request->routeIs('pamong.chat.*') && ! $groupTab, $can('chat'), $chatBadge);
+        $add('Konten & Komunikasi', 'group_chat', 'Grup Chat', 'chat', route('group-chat.index'), $request->routeIs('group-chat.*') || $groupTab, $can('group_chat'), $chatBadge);
         $add('Konten & Komunikasi', 'meeting_notes', 'Catatan Rapat', 'journal', route('catatan-rapat.index'), $request->routeIs('catatan-rapat.*'), $can('catatan_rapat'));
 
         $add('Tugas PKG', 'active_tasks', 'Daftar Tugas Aktif', 'check', route('tugas-pkg.index'), $request->routeIs('tugas-pkg.index') || $request->routeIs('pr.*'), $can('pr'));
@@ -182,7 +187,10 @@ class OperationalMobileNavigation
             'Verifikasi Tugas PKG',
             'check',
             route('tugas-pkg.verification'),
-            $request->routeIs('tugas-pkg.verification*') || $request->routeIs('tracer-karakter.*'),
+            $request->routeIs('tugas-pkg.verification*', 'tracer-karakter.*') || ($isAdmin && $request->routeIs(
+                'tugas-pkg.rekap', 'tugas-pkg.detail-siswa', 'tugas-pkg.export', 'tugas-pkg.import*',
+                'tugas-pkg.check', 'tugas-pkg.store-check', 'tugas-pkg.history', 'karakter.verification.*'
+            )),
             $can('tracer_karakter') && ($isAdmin || $user->isTeacher()),
             $verificationBadge
         );
@@ -195,7 +203,12 @@ class OperationalMobileNavigation
             $request->routeIs('quran.*'),
             $can('tracer_bacaan_quran')
         );
-        $add('Tugas PKG', 'task_master', 'Buat Tugas PKG', 'journal', route('tugas-pkg.master'), $request->routeIs('tugas-pkg.master') || $request->routeIs('karakter.*'), $can('tugas_pkg'));
+        $masterActive = $request->routeIs('tugas-pkg.master', 'karakter.*');
+        if ($isAdmin) {
+            $masterActive = ($masterActive && ! $request->routeIs('karakter.verification.*'))
+                || $request->routeIs('tugas-pkg.store', 'tugas-pkg.update', 'tugas-pkg.toggle-status', 'tugas-pkg.bulk-action');
+        }
+        $add('Tugas PKG', 'task_master', 'Buat Tugas PKG', 'journal', route('tugas-pkg.master'), $masterActive, $can('tugas_pkg'));
         $add(
             'Tugas PKG',
             'witness_reports',
@@ -207,8 +220,9 @@ class OperationalMobileNavigation
             $reportBadge
         );
 
-        $add('Gamifikasi', 'gamification', 'Gamifikasi', 'game', route('admin.gamification.badges'), $request->routeIs('admin.gamification.*') && ! $request->routeIs('admin.gamification.transactions'), $can('gamification'));
-        $add('Gamifikasi', 'point_transactions', 'Riwayat Transaksi', 'report', route('admin.gamification.transactions'), $request->routeIs('admin.gamification.transactions'), $can('gamification'));
+        $transactionsActive = $request->routeIs($isAdmin ? 'admin.gamification.transactions*' : 'admin.gamification.transactions');
+        $add('Gamifikasi', 'gamification', 'Gamifikasi', 'game', route('admin.gamification.badges'), $request->routeIs('admin.gamification.*') && ! $transactionsActive, $can('gamification'));
+        $add('Gamifikasi', 'point_transactions', 'Riwayat Transaksi', 'report', route('admin.gamification.transactions'), $transactionsActive, $can('gamification'));
         $add('Gamifikasi', 'rpg', 'Game 29 Karakter', 'rpg', route('admin.rpg.index'), $request->routeIs('admin.rpg.*'), $can('game'));
         $add('Gamifikasi', 'arcade', 'Pecah Karakter (Arcade)', 'game', route('arcade.index'), $request->routeIs('arcade.*'), $can('game'), 0, '_blank');
         $add('Gamifikasi', 'boss_battle', 'Boss Online', 'game', route('admin.boss.index'), $request->routeIs('admin.boss.*'), $isAdmin);
@@ -225,17 +239,22 @@ class OperationalMobileNavigation
 
         $add('Halaman Publik', 'public_page', 'Halaman Publik', 'globe', route('public.index'), false, true, 0, '_blank');
 
-        $sections = collect($items)
-            ->groupBy('section')
-            ->map(fn ($sectionItems, string $label): array => [
-                'label' => $label,
-                'items' => $sectionItems->map(fn (array $item): array => $this->withoutInternalFields($item))->values()->all(),
-            ])
-            ->values()
-            ->all();
-
         $personalized = $isAdmin || $user->isTeacher();
-        $bottomItems = $personalized ? $this->groupedBottomItems($items, $isAdmin) : $this->pamongBottomItems($items);
+        $adminTabs = [];
+        if ($isAdmin) {
+            $admin = (new AdminNavigation())->build($items);
+            $sections = $admin['sections'];
+            $bottomItems = $admin['bottom'];
+            $adminTabs = array_map($this->withoutInternalFields(...), $admin['tabs']);
+        } else {
+            $sections = collect($items)->groupBy('section')
+                ->map(fn ($group, string $label): array => ['label' => $label, 'items' => $group->values()->all()])
+                ->values()->all();
+            $bottomItems = $personalized ? $this->groupedBottomItems($items) : $this->pamongBottomItems($items);
+        }
+        foreach ($sections as $index => $section) {
+            $sections[$index]['items'] = array_map($this->withoutInternalFields(...), $section['items']);
+        }
 
         $accountItems = [
             [
@@ -275,6 +294,7 @@ class OperationalMobileNavigation
             'tone' => $isAdmin ? 'blue' : 'teal',
             'portal_label' => $isAdmin ? 'Portal Admin' : 'Portal Pamong',
             'admin_groups' => $isAdmin,
+            'admin_tabs' => $adminTabs,
             'home_url' => $items['dashboard']['url'] ?? route('profile.show'),
             'profile_url' => route('profile.show'),
             'profile_label' => 'profil',
@@ -298,7 +318,7 @@ class OperationalMobileNavigation
     }
 
     /** Each group opens its first authorized destination; Lainnya retains the full directory. */
-    private function groupedBottomItems(array $items, bool $isAdmin): array
+    private function groupedBottomItems(array $items): array
     {
         $groups = [
             'Beranda' => ['home', ['dashboard']],
@@ -317,7 +337,7 @@ class OperationalMobileNavigation
             if ($label === 'Akademik') {
                 $active = $active || collect($items)->where('section', 'Akademik')->except('admin_accounts')->contains('active', true);
             }
-            if ($label === 'Verifikasi' && ($isAdmin || isset($items['dashboard']))) {
+            if ($label === 'Verifikasi' && isset($items['dashboard'])) {
                 $first['url'] = route('dashboard').'#antrean';
             }
             $bottom[] = array_replace($first, compact('label', 'icon', 'active'));
