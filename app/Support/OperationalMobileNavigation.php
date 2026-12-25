@@ -143,6 +143,9 @@ class OperationalMobileNavigation
 
         $add('Akademik', 'kbm_schedule', 'Jadwal KBM', 'calendar', route('staff.kbm.index'), $request->routeIs('staff.kbm.index', 'staff.kbm.show'), ! $isAdmin && $canJournal);
         $add('Presensi', 'attendance_helper', 'Bantu Isi Presensi', 'attendance', route('manual-attendance.helper'), $request->routeIs('manual-attendance.helper'), $canManualAttendance && $user->hasPamongCrudPermission('manual_attendance', 'create'));
+        if (\Illuminate\Support\Facades\Route::has('desk.events') && !auth('siswa')->check() && !auth('ortu')->check()) {
+            $add('Presensi', 'desk_events', 'Petugas acara', 'attendance', route('desk.events'), $request->routeIs('desk.event*'), $isAdmin || $user->isTeacher() || $user->isPengurusPkg());
+        }
         $inputTab = $request->routeIs('presensi.index') && $request->query('tab') === 'input';
         $scheduleTab = $isAdmin && $request->routeIs('presensi.index') && $request->query('tab') === 'jadwal';
         $attendanceActive = $request->routeIs($isAdmin ? 'presensi.*' : 'presensi.index') && ! $inputTab && ! $scheduleTab;

@@ -27,7 +27,7 @@ final class AdminNavigation
             'substitutions', 'rpp_journals', 'academic_monitor',
         ],
         'desk_attendance' => [
-            'attendance', 'manual_attendance', 'attendance_helper', 'pamong_attendance',
+            'desk_events', 'attendance', 'manual_attendance', 'attendance_helper', 'pamong_attendance',
             'kbm_attendance', 'attendance_schedule', 'qr',
         ],
         'desk_reports' => ['export', 'kbm_report'],

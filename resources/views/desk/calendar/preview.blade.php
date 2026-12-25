@@ -40,6 +40,9 @@
         <form class="dc-row" method="post" action="{{ route('desk.calendar.publish', $plan['id']) }}">
             @csrf
             <input type="hidden" name="month" value="{{ $month }}">
+            <details class="w-full"><summary>Aturan semua sesi baru · otomatis aktif, privat</summary>
+                @include('desk.attendance.policy', ['policyRule'=>null,'defaultEnabled'=>true])
+            </details>
             <label><input class="pkg-check" name="confirm" type="checkbox" required value="1"> Saya menyetujui draf tersimpan, tanpa perubahan yang belum disimpan.</label>
             <button class="btn-success">Terbitkan jadwal</button>
         </form>

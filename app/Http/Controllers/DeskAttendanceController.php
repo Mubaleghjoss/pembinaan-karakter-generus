@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\DeskAttendance;
 use App\Services\DeskAttendanceCapture;
+use App\Services\EventPolicy;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -15,7 +16,7 @@ final class DeskAttendanceController extends Controller
     private const SOURCE = ['source'=>'required|string|in:kbm,activity', 'id'=>'required|string|max:36'];
     private const VERSION = ['version'=>'required|string|size:64'];
 
-    public function __construct(private DeskAttendance $desk) {}
+    public function __construct(private DeskAttendance $desk, private EventPolicy $policy) {}
 
     public function callAction($method, $parameters)
     {
@@ -56,29 +57,25 @@ final class DeskAttendanceController extends Controller
             return response()->view('desk.attendance.index', compact('rules'));
         }
         $data = $this->input($request, ['q'=>'nullable|string|max:60']);
-        $session = DB::transaction(fn () => $this->desk->resolve($data['source'], $data['id']));
+        $session = DB::transaction(fn () => $this->policy->resolve($data['source'], $data['id']));
         $entries = DB::table('desk_attendance_entries as e')->where('e.rule_id', $session['rule']?->id);
         $counts = (clone $entries)->groupBy('status')->selectRaw('status, count(*) as total')->pluck('total', 'status');
         $records = $entries->join('siswa as s', 's.id', '=', 'e.siswa_id')->orderByDesc('e.id')
             ->simplePaginate(25, ['s.nama','e.method','e.status','e.captured_at','e.revision'], 'recap')->withQueryString();
         $q = $data['q'] ?? '';
-        $students = $session['live'] && in_array('manual', $session['methods'], true)
+        $students = $session['studentsAllowed'] && $session['live'] && in_array('manual', $session['methods'], true)
             ? $this->desk->roster($session)->whereNotIn('id', DB::table('desk_attendance_entries')
                 ->where('rule_id', $session['rule']->id)->select('siswa_id'))
                 ->when($q !== '', fn ($query) => $query->where('nama', 'like', '%'.$q.'%'))
                 ->orderBy('nama')->orderBy('id')->simplePaginate(20, ['id','nama','nis'], 'roster')->withQueryString() : null;
         $params = array_intersect_key($session, self::SOURCE);
         return response()->view('desk.attendance.index', $session + compact('params','students','counts','records','q')
-            + ['labels'=>DeskAttendance::METHODS]);
+            + $this->policy->choices());
     }
 
     public function save(Request $request)
     {
-        $data = $this->input($request, self::VERSION + [
-            'enabled'=>'required|boolean', 'early'=>'required|integer|between:0,180',
-            'late'=>'required|integer|between:0,240', 'after_end'=>'required|integer|between:0,180',
-            'methods'=>'required|array|list|min:1|max:3', 'methods.*'=>'required|string|distinct|in:manual,face,qr',
-        ]);
+        $data = $this->policy->validateTargets($this->input($request, self::VERSION + EventPolicy::fields()));
         DB::transaction(fn () => $this->desk->configure($this->desk->resolve($data['source'], $data['id']), $data, $request->user()->id), 3);
         return redirect()->route('desk.attendance', array_intersect_key($data, self::SOURCE))->with('success', 'Aturan disimpan.');
     }

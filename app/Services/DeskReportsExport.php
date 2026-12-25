@@ -36,7 +36,7 @@ final class DeskReportsExport
                     $sheet->freezePane('A5');
                     $sheet->getStyle('A4:'.$sheet->getHighestColumn().'4')->getFont()->setBold(true);
                     foreach ($table['head'] as $col => $label) {
-                        $sheet->getColumnDimensionByColumn($col+1)->setWidth($col === 0 ? 42 : 25);
+                        $sheet->getColumnDimension(\PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($col+1))->setWidth($col === 0 ? 42 : 25);
                     }
                     foreach ($table['rows'] as $line => $row) {
                         foreach ($row['cells'] as $col => $value) {

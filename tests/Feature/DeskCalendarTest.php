@@ -46,6 +46,58 @@ final class DeskCalendarTest extends TestCase
         app(MobilePeriodController::class)->index(request());
     }
 
+    public function test_legacy_calendar_projects_only_matching_days_and_reuses_private_defaults_without_writes(): void
+    {
+        $this->actingAs($this->staff());
+        $this->get(route('attendance-schedule.index'))->assertRedirect(route('desk.calendar', ['type'=>'legacy']));
+        $this->get(route('attendance-schedule.create', ['date'=>'2027-01-04']))
+            ->assertRedirect(route('desk.calendar', ['date'=>'2027-01-04']).'#new-activity');
+        $window = \App\Models\AttendanceSchedule::create(['name'=>'Jendela uji', 'days'=>['monday'],
+            'open_time'=>'08:00', 'close_time'=>'09:30', 'late_threshold'=>'08:25', 'is_active'=>true,
+            'target_audience'=>'pamong','description'=>'Catatan privat uji','end_date'=>'2027-01-11']);
+        $day = ['date'=>'2027-01-04', 'template'=>$window->id, 'q'=>'Jendela uji'];
+        $page = $this->get(route('desk.calendar', $day))->assertOk()->assertSee(route('attendance-schedule.edit', $window))
+            ->assertDontSee('Catatan privat uji')->assertSee('name="late" value="25"', false);
+        $this->assertSame(['pamong'], $page->viewData('defaults')['audiences']);
+        $this->assertSame(['2027-01-04','2027-01-11'], array_keys(array_filter($page->viewData('days'), fn ($events) => $events->isNotEmpty())));
+        $this->get(route('desk.calendar', ['date'=>'2027-01-05'] + $day))->assertConflict();
+        $this->assertDatabaseCount('kbm_activities', 0);
+        $this->assertDatabaseCount('desk_attendance_rules', 0);
+    }
+
+    public function test_series_requires_bound_preview_and_rolls_back_on_later_duplicate(): void
+    {
+        $this->actingAs($this->staff());
+        $url = route('desk.calendar.create');
+        $base = ['type'=>'pkg_monthly','date'=>'2027-01-01','title'=>'Seri uji','location'=>null,
+            'start_time'=>'18:00','end_time'=>'19:00','grade'=>null,'audiences'=>['siswa'],
+            'enabled'=>1,'policy_revision'=>0,'early'=>10,'late'=>5,'after_end'=>0,'methods'=>['manual']];
+        $monthly = ['repeat'=>'monthly','repeat_until'=>'2027-03-31','monthday'=>31] + $base;
+        $this->post($url, ['monthday'=>32] + $monthly)->assertStatus(422);
+        $this->post($url, ['weekdays'=>[1]] + $monthly)->assertStatus(422);
+        $preview = $this->post($url, $monthly)->assertOk();
+        $this->assertSame(['2027-01-31','2027-03-31'], $preview->viewData('dates'));
+        $this->assertDatabaseCount('kbm_activities', 0);
+        $confirm = ['preview_token'=>$preview->viewData('token')];
+        $this->post($url, $confirm)->assertStatus(422);
+        $this->post($url, $confirm + ['confirm'=>1,'public'=>1])->assertRedirect();
+        $this->assertDatabaseCount('kbm_activity_revisions', 2);
+        $this->assertDatabaseCount('desk_attendance_rules', 2);
+        $this->assertDatabaseMissing('desk_attendance_rules', ['is_public'=>true]);
+        $this->post($url, $confirm + ['confirm'=>1])->assertConflict();
+        $weekly = ['repeat'=>'weekly','repeat_until'=>'2027-01-31','weekdays'=>[7]] + $base;
+        $this->post($url, ['weekdays'=>[0]] + $weekly)->assertStatus(422);
+        $this->post($url, ['repeat_until'=>'2027-12-31','weekdays'=>[1,2]] + $weekly)->assertStatus(422);
+        $token = $this->post($url, $weekly)->assertOk()->viewData('token');
+        $this->post($url, ['preview_token'=>$token,'confirm'=>1])->assertConflict();
+        $this->assertDatabaseCount('kbm_activities', 2);
+        $this->assertDatabaseCount('kbm_activity_revisions', 2);
+        $this->assertDatabaseCount('desk_attendance_rules', 2);
+        $preview = $this->post($url, ['type'=>'extra_activity','public'=>1] + $weekly)->assertOk();
+        $this->post($url, ['preview_token'=>$preview->viewData('token'),'confirm'=>1])->assertRedirect();
+        $this->assertSame(5, DB::table('desk_attendance_rules')->where('is_public', true)->count());
+    }
+
     public function test_activity_revision_filter_and_cancel(): void
     {
         $admin = $this->staff();

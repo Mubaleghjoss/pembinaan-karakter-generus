@@ -180,7 +180,10 @@ class PublicController extends Controller
             ->all();
         $isTodayActive = $schedule?->isDateActive($now) && (empty($schedule?->days) || in_array($currentDayEn, $schedule->days ?? [], true));
 
+        $agenda = app(\App\Services\PublicAgenda::class)->snapshot();
+
         return view('public.scanner', compact(
+            'agenda',
             'theme',
             'quranScanPrefill',
             'schedule',

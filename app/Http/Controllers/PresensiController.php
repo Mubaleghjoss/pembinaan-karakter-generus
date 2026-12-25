@@ -401,6 +401,11 @@ class PresensiController extends Controller
      */
     public function scan(ScanQrRequest $request): JsonResponse
     {
+        $event = app(\App\Services\EventCapture::class)->publicScan($request, 'qr', $request->validated());
+        if ($event !== null) {
+            return $event;
+        }
+
         try {
             // Get Active Schedule
             $schedule = AttendanceSchedule::getActiveSchedule();

@@ -5,7 +5,20 @@
         <article class="dc-stack">
             <div><small>{{ $types[$event['type']] }} · {{ $event['time'] }} {{ isset($row['end_time']) ? '– '.$row['end_time'] : '' }}</small>
                 <h3 class="font-bold">{{ $event['title'] }}</h3>{{ $row['location'] ?? '' }}</div>
-            @if($event['type'] === 'kbm')
+            @if(Route::has('desk.event') && ($event['type'] === 'kbm' || (empty($row['cancelled']) && array_intersect(['siswa','pamong'], $row['audiences'] ?? []))))
+                <a href="{{ route('desk.event', ['source'=>$event['type'] === 'kbm' ? 'kbm' : 'activity', 'id'=>$row['id']]) }}">Presensi & rekap acara · tutup / buka ulang</a>
+                <small>Revisi kembali privat kecuali Anda mencentang PUBLIC lagi.</small>
+            @endif
+            @if($event['type'] === 'legacy')
+                <p>{{ $row['target'] }} · Tepat waktu sampai {{ $row['late'] }} WIB. Berlaku untuk seluruh jadwal lama, bukan aturan per acara.</p>
+                <div class="dc-row">
+                    <a href="{{ route('attendance-schedule.index', ['legacy'=>1]) }}#jadwal-{{ $row['id'] }}">Kelola jadwal lama</a>
+                    <a href="{{ route('attendance-schedule.edit', $row['id']) }}">Ubah seluruh jadwal</a>
+                    @if($row['usable'])
+                        <a href="{{ route('desk.calendar', ['date'=>$date, 'template'=>$row['id']]) }}#new-activity">Gunakan jam & peserta untuk kegiatan baru</a>
+                    @endif
+                </div>
+            @elseif($event['type'] === 'kbm')
                 <div class="dc-row">
                     <a href="{{ route('desk.attendance', ['source'=>'kbm','id'=>$row['id']]) }}">Presensi</a>
                     @if($row['lesson'])<a href="{{ route('staff.kbm.show', $row['lesson']) }}">Jurnal KBM</a>@endif
@@ -24,6 +37,7 @@
                                 <label>Tanggal <select class="pkg-field" name="date">@foreach($revision['dates'] as $option)<option @selected($option === $date)>{{ $option }}</option>@endforeach</select></label>
                                 <label>Mulai <input class="pkg-field" name="start_time" type="time" min="18:00" max="22:29" required value="{{ $revision['start_time'] }}"></label>
                                 <label>Alasan <input class="pkg-field" name="reason" maxlength="500" required></label>
+                                @include('desk.attendance.policy', ['policyRule'=>$eventRules->get('kbm:'.$row['id']), 'defaultEnabled'=>false])
                                 <button class="btn-primary">Simpan revisi</button>
                             </form>
                         </details>
@@ -33,7 +47,9 @@
                 <p>{{ $row['grade'] ?? 'Semua kelas' }} · {{ implode(', ', $row['audiences']) }}</p>
                 @if($row['cancelled'])<strong>Dibatalkan</strong>
                 @else
-                    <a href="{{ route('desk.attendance', ['source'=>'activity','id'=>$row['id']]) }}">Presensi kegiatan</a>
+                    @if(array_intersect(['siswa','pamong'], $row['audiences']))
+                        <a href="{{ route('desk.attendance', ['source'=>'activity','id'=>$row['id']]) }}">Presensi kegiatan</a>
+                    @endif
                     <details class="pkg-card-soft"><summary>Ubah kegiatan</summary>@include('desk.calendar.activity', ['activity'=>$row])</details>
                     <details class="pkg-card-soft"><summary>Batalkan kegiatan</summary>
                         <form action="{{ route('desk.calendar.update', $row['id']) }}" method="post">
@@ -68,5 +84,11 @@
             @else <p>Belum ada pengganti yang tersedia.</p> @endif
         </article>
     @endforeach
-    <details class="pkg-card-soft" id="new-activity" open><summary>Tambah kegiatan</summary>@include('desk.calendar.activity', ['activity'=>null])</details>
+    <details class="pkg-card-soft" id="new-activity" open><summary>Tambah kegiatan</summary>
+        @if($defaults)
+            <p>Jam buka, batas dan peserta diambil dari jadwal lama. Jadwal lama tetap aktif. Untuk mengubah jadwal tersebut, jangan buat kegiatan kedua. <a href="{{ route('desk.calendar', compact('date')) }}#new-activity">Atur ulang</a></p>
+        @endif
+        @include('desk.calendar.activity', ['activity'=>null])
+        <p class="mt-4">Khusus pemindai lama: <a href="{{ route('attendance-schedule.create', ['legacy'=>1]) }}">Buat jadwal lama tanpa acara</a>.</p>
+    </details>
 </aside>

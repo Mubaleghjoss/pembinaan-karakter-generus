@@ -4,9 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Http\Controllers\Api\KbmController;
 use App\Http\Controllers\DeskCalendar\{Activities, AdminSession, Duties, Periods, Revisions};
+use App\Models\AttendanceSchedule;
 use App\Models\ScheduleReminder;
 use App\Models\TeacherProfile;
 use App\Models\TeacherScheduleSession;
+use App\Services\DeskAttendance;
+use App\Services\EventPolicy;
 use App\Services\KbmPlanner;
 use App\Services\KbmTargets;
 use Carbon\CarbonImmutable;
@@ -23,6 +26,7 @@ final class DeskCalendarController extends KbmController
     public function __construct(
         private Activities $activities, private Periods $periods,
         private Duties $duties, private Revisions $revisions,
+        private DeskAttendance $desk, private EventPolicy $policy,
     ) {}
 
     public function callAction($method, $parameters)
@@ -52,11 +56,11 @@ final class DeskCalendarController extends KbmController
     public function index(Request $request)
     {
         $types = ['kbm' => 'KBM', 'pkg_monthly' => 'PKG bulanan', 'extra_activity' => 'Kegiatan tambahan',
-            'agenda' => 'Agenda', 'holiday' => 'Libur', 'declined' => 'Guru berhalangan'];
+            'legacy' => 'Presensi lama', 'agenda' => 'Agenda', 'holiday' => 'Libur', 'declined' => 'Guru berhalangan'];
         $input = $request->validate([
             'month' => 'sometimes|date_format:Y-m', 'date' => 'sometimes|date_format:Y-m-d',
             'type' => 'nullable|string|in:'.implode(',', array_keys($types)), 'q' => 'nullable|string|max:80',
-            'plan' => 'sometimes|uuid', 'page' => 'sometimes|integer|between:1,100000',
+            'template' => 'sometimes|integer|min:1', 'plan' => 'sometimes|uuid', 'page' => 'sometimes|integer|between:1,100000',
         ]);
         $today = CarbonImmutable::now('Asia/Jakarta')->toDateString();
         $date = $input['date'] ?? null;
@@ -117,19 +121,55 @@ final class DeskCalendarController extends KbmController
         foreach (array_diff($excluded, $holidays->all()) as $day) {
             $add($day, 'holiday', 'Libur draf', '');
         }
+        // Read-only projection: no backfill, event grants or new scan identities.
+        $windows = AttendanceSchedule::where('is_active', true)->overlappingDateRange($first->toDateString(), $last)
+            ->get(['id','name','days','start_date','end_date','open_time','close_time','late_threshold','target_audience']);
+        $defaults = null;
         $days = [];
         for ($d = $first; $d->toDateString() <= $last; $d = $d->addDay()) {
             $day = $d->toDateString();
+            foreach ($windows as $window) {
+                if (!$window->isDateActive($day) || ($window->days && (!is_array($window->days)
+                    || !in_array(strtolower($d->format('l')), $window->days, true)))) {
+                    continue;
+                }
+                $open = $window->open_time->format('H:i');
+                $close = $window->close_time->format('H:i');
+                $late = $window->late_threshold->format('H:i');
+                $minutes = (int) $d->setTimeFromTimeString($open)->diffInMinutes($d->setTimeFromTimeString($late), true);
+                $usable = $open < $close && $open <= $late && $late <= $close && $minutes <= 240;
+                $add($day, 'legacy', 'Presensi lama · '.$window->name, $open, [
+                    'id'=>$window->id, 'end_time'=>$close, 'late'=>$late, 'target'=>$window->targetLabel(), 'usable'=>$usable,
+                ]);
+                if ($usable && $date === $day && (int) ($input['template'] ?? 0) === $window->id) {
+                    $defaults = ['start_time'=>$open, 'end_time'=>$close, 'early'=>0, 'late'=>$minutes, 'after_end'=>0,
+                        'audiences'=>array_values(array_filter(['siswa','pamong'], fn ($a) => $a === 'siswa' ? $window->targetsSiswa() : $window->targetsPamong()))];
+                }
+            }
             $days[$day] = collect($events[$day] ?? [])->sortBy('time')->values();
         }
+        abort_if(isset($input['template']) && !$defaults, 409, 'Jadwal lama tidak tersedia untuk tanggal ini.');
         $revisions = $date && $supported ? collect($this->revisions->index($scope)->getData(true)['data']['records'])->keyBy('lesson') : collect();
         $duties = $date && $supported ? collect($this->duties->index($scope)->getData(true)['data'])->where('date', $date) : [];
         $filters = $request->only('type', 'q');
         $context = $filters + $request->only('plan', 'page') + compact('month');
         $nights = TeacherProfile::NIGHTS;
         $grades = KbmTargets::GRADES;
-        return response()->view('desk.calendar.index', compact('first', 'month', 'today', 'date', 'days', 'types', 'filters', 'context',
-            'supported', 'plans', 'plan', 'monthly', 'excluded', 'revisions', 'duties', 'history', 'nights', 'grades'));
+        $keys = array_map(fn ($id) => 'activity:'.$id, $activityIds);
+        foreach ($sessions as $session) {
+            if ($date === $session->session_date->toDateString()) {
+                $keys[] = 'kbm:'.$session->id;
+            }
+        }
+        $eventRules = DB::table('desk_attendance_rules')->whereIn('source_key', $keys)->get()->keyBy('source_key');
+        // This editor changes the event itself. Never pre-authorize publication
+        // of its new revision from an old (possibly invalidated) public flag.
+        foreach ($eventRules as $eventRule) {
+            $eventRule->is_public = false;
+        }
+        return response()->view('desk.calendar.index', compact('first', 'month', 'today', 'date', 'days', 'types', 'filters', 'context', 'defaults',
+            'supported', 'plans', 'plan', 'monthly', 'excluded', 'revisions', 'duties', 'history', 'nights', 'grades', 'eventRules')
+            + ($date || $plan ? $this->policy->choices() : []));
     }
 
     private function saved(string $day)
@@ -139,12 +179,121 @@ final class DeskCalendarController extends KbmController
 
     public function createActivity(Request $request)
     {
-        return $this->saved($this->activities->store($request)->getData(true)['data']['date']);
+        $actor = $this->actor($request)->id;
+        $key = 'desk_series_'.$actor;
+        if ($request->has('preview_token')) {
+            $control = $request->validate(['preview_token'=>'required|uuid', 'confirm'=>'required|accepted']);
+            $preview = $request->session()->get($key);
+            abort_unless($preview && $control['preview_token'] === $preview['token'] && $preview['expires'] > now()->timestamp,
+                409, 'Pratinjau berubah atau kedaluwarsa. Buat ulang.');
+            $dates = $preview['dates'];
+            DB::transaction(function () use ($request, $preview, $dates) {
+                foreach ($dates as $day) {
+                    $this->writeActivity($this->scoped($request, ['date'=>$day] + $preview['fields']), null);
+                }
+            }, 3);
+            $request->session()->forget($key);
+            return $this->saved($dates[0])->with('success', count($dates).' kegiatan tersimpan.');
+        }
+        $repeat = $request->validate(['repeat'=>'sometimes|required|string|in:once,weekly,monthly'])['repeat'] ?? 'once';
+        if ($repeat === 'once') {
+            $request->validate(['repeat_until'=>'prohibited','weekdays'=>'prohibited','monthday'=>'prohibited']);
+            return $this->changeActivity($request, null);
+        }
+        $range = $request->validate([
+            'date'=>'required|date_format:Y-m-d|after_or_equal:2000-01-01',
+            'repeat_until'=>'required|date_format:Y-m-d|after_or_equal:date|before_or_equal:2100-12-31',
+            'weekdays'=>$repeat === 'weekly' ? 'required|array|list|min:1|max:7' : 'prohibited',
+            'weekdays.*'=>'required|integer|between:1,7|distinct',
+            'monthday'=>$repeat === 'monthly' ? 'required|integer|between:1,31' : 'prohibited',
+        ]);
+        $start = CarbonImmutable::parse($range['date'], 'Asia/Jakarta');
+        $end = CarbonImmutable::parse($range['repeat_until'], 'Asia/Jakarta');
+        abort_if($end->gt($start->addDays(365)), 422, 'Maksimal 366 hari.');
+        $dates = [];
+        for ($d = $start; $d->lte($end); $d = $d->addDay()) {
+            if ($repeat === 'weekly' ? in_array($d->dayOfWeekIso, $range['weekdays']) : $d->day === (int) $range['monthday']) {
+                $dates[] = $d->toDateString();
+            }
+        }
+        abort_if(!$dates || count($dates) > 52, 422, 'Pilih antara 1 dan 52 tanggal kegiatan.');
+        // Only keep validated values server-side. The normal activity writer rechecks
+        // every occurrence, target and uniqueness constraint on confirmation.
+        $fields = $request->validate([
+            'type'=>'required|string|in:pkg_monthly,extra_activity', 'title'=>'required|string|max:120',
+            'location'=>'present|nullable|string|max:160', 'grade'=>'present|nullable|string|in:'.implode(',', KbmTargets::GRADES),
+            'start_time'=>'required|date_format:H:i', 'end_time'=>'required|date_format:H:i|after:start_time',
+            'audiences'=>'required|array|list|min:1|max:6', 'audiences.*'=>'required|string|distinct|in:siswa,ortu,pamong,guru,admin,pengurus',
+            'policy_revision'=>'required|integer|in:0', 'cancel'=>'prohibited', 'revision'=>'prohibited',
+        ] + EventPolicy::fields());
+        $fields['public'] ??= 0;
+        abort_if($fields['public'] && !array_intersect(['siswa','pamong'], $fields['audiences']), 422, 'Pilih peserta presensi untuk akses publik.');
+        abort_if($fields['grade'] && array_diff($fields['audiences'], ['siswa','ortu','pamong']), 422,
+            'Batas kelas hanya untuk Generus, Ortu, dan Pamong binaan.');
+        $fields = $this->policy->validateTargets($fields);
+        $token = (string) \Illuminate\Support\Str::uuid();
+        $request->session()->put($key, compact('token','fields','dates') + ['expires'=>now()->addMinutes(10)->timestamp]);
+        return response()->view('desk.calendar.series', compact('token','fields','dates'));
     }
 
     public function updateActivity(Request $request, string $id)
     {
-        return $this->saved($this->activities->update($request, $id)->getData(true)['data']['date']);
+        $request->validate(['repeat'=>'prohibited','repeat_until'=>'prohibited','weekdays'=>'prohibited','monthday'=>'prohibited']);
+        return $this->changeActivity($request, $id);
+    }
+
+    private function changeActivity(Request $request, ?string $id)
+    {
+        return $this->saved(DB::transaction(fn () => $this->writeActivity($request, $id), 3));
+    }
+
+    private function writeActivity(Request $request, ?string $id): string
+    {
+        if ($id && !$request->has('policy_revision') && !$request->boolean('cancel')) {
+            $this->checkCurrent('activity', $id);
+        }
+        $result = $id ? $this->activities->update($request, $id) : $this->activities->store($request);
+        $row = $result->getData(true)['data'];
+        if (!$row['cancelled'] && array_intersect(['pamong','siswa'], $row['audiences'])) {
+            $this->syncPolicy($request, 'activity', $row['id'], !$id && $row['type'] === 'pkg_monthly');
+        }
+        return $row['date'];
+    }
+
+    // A legacy request without policy fields may carry a current rule forward,
+    // but must not silently reactivate an already invalidated public grant.
+    private function checkCurrent(string $source, string $id): void
+    {
+        if (DB::table('desk_attendance_rules')->where('source_key', $source.':'.$id)->exists()) {
+            abort_if($this->desk->resolve($source, $id)['stale'], 409, 'Konfirmasi ulang aturan presensi di kalender.');
+        }
+    }
+
+    // Run under the schedule write lock. A second admin's policy changes must not be lost.
+    private function syncPolicy(Request $request, string $source, string $id, bool $enable): void
+    {
+        $session = $this->desk->resolve($source, $id);
+        $rule = $session['rule'];
+        // Publishing may attach lessons to existing legacy sessions. Never replace
+        // those sessions' individual rules with the bulk defaults.
+        $existing = $enable && $source === 'kbm' && $rule;
+        // configure() clears staff overrides. Never do that implicitly on a schedule save,
+        // or renew a stale public grant when a plan attaches to an existing session.
+        if ($existing && ($session['staffOnly'] || $session['stale'])) {
+            return;
+        }
+        abort_if($session['staffOnly'], 409, 'Waktu presensi diubah petugas. Periksa pengaturan presensi acara terlebih dahulu.');
+        if (!$existing && $request->has('policy_revision')) {
+            $data = $request->validate(['policy_revision'=>'required|integer|min:0'] + EventPolicy::fields());
+            abort_if((int) $data['policy_revision'] !== (int) ($rule?->revision ?? 0), 409, 'Aturan berubah. Muat ulang kalender.');
+            $data = $this->policy->validateTargets($data);
+        } elseif ($rule || $enable) {
+            $data = ['enabled'=>$rule?->enabled ?? true, 'early'=>$rule?->early ?? 30,
+                'late'=>$rule?->late ?? 15, 'after_end'=>$rule?->after_end ?? 0, 'methods'=>$session['methods']];
+        } else {
+            return;
+        }
+        $this->desk->configure($session, $data + ['version'=>$session['version']], $this->actor($request)->id);
     }
 
     public function replaceTeacher(Request $request)
@@ -156,7 +305,15 @@ final class DeskCalendarController extends KbmController
 
     public function revise(Request $request)
     {
-        $this->revisions->store($this->scoped($request, $request->only('lesson', 'date', 'version', 'start_time', 'reason')));
+        DB::transaction(function () use ($request) {
+            $lesson = $request->validate(['lesson'=>'required|uuid'])['lesson'];
+            $id = DB::table('kbm_lessons')->where('id', $lesson)->lockForUpdate()->value('session_id');
+            if ($id && !$request->has('policy_revision')) {
+                $this->checkCurrent('kbm', (string) $id);
+            }
+            $this->revisions->store($this->scoped($request, $request->only('lesson', 'date', 'version', 'start_time', 'reason')));
+            $this->syncPolicy($request, 'kbm', (string) $id, false);
+        }, 3);
         return $this->saved($request->input('date'));
     }
 
@@ -188,7 +345,12 @@ final class DeskCalendarController extends KbmController
         $first = CarbonImmutable::parse($month.'-01', 'Asia/Jakarta');
         abort_unless($plan['period']['from'] === $first->toDateString() && $plan['period']['to'] === $first->endOfMonth()->toDateString(),
             409, 'Rencana tidak sesuai dengan bulan yang dipilih.');
-        $this->periods->publish($request, $id, $planner);
+        DB::transaction(function () use ($request, $id, $planner) {
+            $this->periods->publish($request, $id, $planner);
+            foreach (DB::table('kbm_lessons')->where('plan_id', $id)->pluck('session_id') as $sessionId) {
+                $this->syncPolicy($request, 'kbm', (string) $sessionId, true);
+            }
+        }, 3);
         return to_route('desk.calendar', compact('month'))->with('success', 'Jadwal diterbitkan.');
     }
 }

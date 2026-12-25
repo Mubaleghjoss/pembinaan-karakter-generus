@@ -39,15 +39,17 @@
 @section('content')
 <div class="min-h-screen py-4 sm:py-8">
     <div class="mx-auto flex max-w-4xl flex-col px-4 sm:px-6 lg:px-8">
-        @php($publicScanMode = request('mode') === 'quran' ? 'quran' : 'presence')
-        <div class="mb-5 grid grid-cols-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-900" role="tablist" aria-label="Pilih jenis pemindaian" data-public-scan-mode-root data-initial-mode="{{ $publicScanMode }}">
+        @php($publicScanMode = in_array(request('mode'), ['agenda', 'quran'], true) ? request('mode') : 'presence')
+        <div class="mb-5 grid grid-cols-3 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-900" role="tablist" aria-label="Pilih jenis pemindaian" data-public-scan-mode-root data-initial-mode="{{ $publicScanMode }}">
             <a href="{{ route('public.scanner') }}" class="pkg-public-scan-mode min-h-12 rounded-xl px-3 text-center text-sm font-bold" role="tab" aria-controls="presence" aria-selected="{{ $publicScanMode === 'presence' ? 'true' : 'false' }}" @if($publicScanMode === 'presence') aria-current="page" @endif data-public-scan-mode="presence">Presensi</a>
+            <a href="{{ route('public.scanner', ['mode' => 'agenda']) }}#agenda" class="pkg-public-scan-mode min-h-12 rounded-xl px-1 text-center text-sm font-bold" role="tab" aria-controls="agenda" aria-selected="{{ $publicScanMode === 'agenda' ? 'true' : 'false' }}" data-public-scan-mode="agenda">Agenda</a>
             <a href="{{ route('public.scanner', ['mode' => 'quran']) }}#quran" class="pkg-public-scan-mode min-h-12 rounded-xl px-3 text-center text-sm font-bold" role="tab" aria-controls="quran" aria-selected="{{ $publicScanMode === 'quran' ? 'true' : 'false' }}" @if($publicScanMode === 'quran') aria-current="page" @endif data-public-scan-mode="quran">Bacaan Al-Qur'an</a>
         </div>
 
+        @include('public.scanner-agenda')
         <div id="presence" class="flex flex-col {{ $publicScanMode === 'presence' ? '' : 'hidden' }}" role="tabpanel" data-public-scan-panel="presence">
         <!-- Active Attendance Activities -->
-        <div class="order-2 mt-8 pkg-surface rounded-2xl p-6 border-2 {{ $isOpen ? 'border-green-200 dark:border-green-800' : 'border-red-200 dark:border-red-800' }}" data-reveal="up">
+        <div id="legacy-schedules" class="order-2 mt-8 pkg-surface rounded-2xl p-6 border-2 {{ $isOpen ? 'border-green-200 dark:border-green-800' : 'border-red-200 dark:border-red-800' }}" data-reveal="up">
             <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
                     <p class="text-sm font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-300">Kegiatan Presensi Aktif</p>
@@ -160,6 +162,13 @@
                     </div>
                 @endunless
 
+                <div class="mb-4 space-y-2 text-sm">
+                    <label for="live-event" class="font-bold">Kegiatan presensi</label>
+                    <select id="live-event" class="pkg-field w-full" disabled></select>
+                    <p id="live-status" class="break-words font-semibold"></p>
+                    <p id="live-countdown" class="tabular-nums"></p>
+                </div>
+                <fieldset id="scan-controls" class="min-w-0 disabled:opacity-60" disabled>
                 <div class="mb-4 grid grid-cols-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
                     <button type="button" data-scanner-mode-button="qr" onclick="showScannerMode('qr')" class="scanner-mode-button scanner-mode-button-active">
                         Pindai QR
@@ -293,6 +302,7 @@
                         Pastikan wajah sudah didaftarkan dari dashboard akun, lokasi aktif, dan perangkat berada dalam radius presensi.
                     </p>
                 </div>
+                </fieldset>
             </div>
         </div>
 
@@ -370,6 +380,8 @@
 </div>
 
 <style>
+    .scanner-mode-button:disabled { opacity: .45; cursor: not-allowed; }
+    #agenda [aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
     .scanner-mode-button {
         border-radius: 10px;
         padding: 10px 12px;

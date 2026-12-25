@@ -182,6 +182,9 @@ Route::post('/face-presensi/scan', [FaceAttendanceController::class, 'scan'])
     ->middleware('throttle:qr-scan')
     ->name('face-presensi.scan');
 
+require __DIR__.'/desk-public.php';
+require __DIR__.'/desk-event.php';
+
 // Pendaftaran Generus privat. Sengaja tidak ditampilkan pada navigasi publik.
 Route::get('/daftarpkg', [GenerusRegistrationController::class, 'index'])
     ->name('public.generus-registration.short.index');

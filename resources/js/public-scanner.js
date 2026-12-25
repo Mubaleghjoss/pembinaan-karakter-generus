@@ -1,4 +1,6 @@
 import { Html5QrcodeScanner } from 'html5-qrcode';
+import { mountAgenda } from './public-agenda';
+import { failure, receipt } from './public-event.mjs';
 
 let html5QrcodeScanner = null;
 let scannerTextObserver = null;
@@ -34,6 +36,7 @@ window.clearScannerMessages = function clearScannerMessages() {
 };
 
 window.showScannerMode = function showScannerMode(mode) {
+    if (document.querySelector(`[data-scanner-mode-button="${mode}"]`)?.disabled) return;
     currentScannerMode = mode === 'face' ? 'face' : 'qr';
 
     if (currentScannerMode === 'face') {
@@ -54,6 +57,8 @@ window.showScannerMode = function showScannerMode(mode) {
 };
 
 window.startScanning = function startScanning() {
+    const scope = window.publicScanSelector?.('qr');
+    if (!scope) return window.showError('Pilih kegiatan yang aktif terlebih dahulu.');
     window.clearScannerMessages();
     hideById('start-section');
     showById('scanner-section');
@@ -70,7 +75,10 @@ window.startScanning = function startScanning() {
             false
         );
 
-        html5QrcodeScanner.render(onScanSuccess, onScanFailure);
+        const scanner = html5QrcodeScanner;
+        scanner.render(text => {
+            if (scanner === html5QrcodeScanner) onScanSuccess(text, scope);
+        }, onScanFailure);
         startScannerTextLocalization();
     } catch (error) {
         console.error('Error:', error);
@@ -79,27 +87,28 @@ window.startScanning = function startScanning() {
     }
 };
 
-function onScanSuccess(decodedText) {
-    if (html5QrcodeScanner) {
-        html5QrcodeScanner.clear();
-    }
+function onScanSuccess(decodedText, scope) {
     window.stopScanning();
+    if (JSON.stringify(scope) !== JSON.stringify(window.publicScanSelector('qr'))) {
+        return window.showError('Kegiatan berubah. Pindai ulang.');
+    }
 
     fetch('/qr/scan', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            'X-Public-Scanner': '1',
+            Accept: 'application/json',
             'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
         },
-        body: JSON.stringify({ token: decodedText }),
+        body: JSON.stringify({ token: decodedText, ...scope }),
     })
-        .then((response) => response.json())
-        .then((data) => {
-            if (data.success) {
-                window.showSuccess(data.message || 'Presensi berhasil dicatat!');
-            } else {
-                window.showError(data.detail || data.message || 'Gagal memproses kode QR');
-            }
+        .then(async response => {
+            const data = await response.json().catch(() => ({}));
+            if (response.status === 409) window.dispatchEvent(new Event('public-scan-conflict'));
+            if (JSON.stringify(scope) !== JSON.stringify(window.publicScanSelector('qr'))) return;
+            if (response.ok && data.success) window.showSuccess(receipt(data));
+            else window.showError(failure(response.status));
         })
         .catch((error) => {
             console.error('Error:', error);
@@ -215,8 +224,10 @@ function localizeScannerText() {
     setElementText('reader__dashboard_section_swaplink', 'Pindai langsung dengan kamera');
 
     reader.querySelectorAll('input[type="file"]').forEach((input) => {
-        input.setAttribute('aria-label', 'Pilih gambar QR untuk dipindai');
-        input.setAttribute('title', 'Pilih gambar QR untuk dipindai');
+        for (const key of ['aria-label', 'title']) {
+            const label = 'Pilih gambar QR untuk dipindai';
+            if (input.getAttribute(key) !== label) input.setAttribute(key, label);
+        }
     });
 
     const walker = document.createTreeWalker(reader, NodeFilter.SHOW_TEXT);
@@ -252,3 +263,5 @@ function translateScannerText(value) {
 
     return translated;
 }
+
+mountAgenda(() => currentScannerMode);

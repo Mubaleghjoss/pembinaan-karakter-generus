@@ -28,10 +28,15 @@
         <div><h1 class="pkg-page-heading">Kalender kerja</h1><p class="pkg-page-subheading">{{ $first->translatedFormat('F Y') }} · WIB</p></div>
         <div class="pkg-page-actions">
             <a class="btn-secondary" href="{{ route('desk.reports', compact('month')) }}">Laporan</a>
+            <a class="btn-secondary" href="{{ route('attendance-schedule.index', ['legacy'=>1]) }}">Kelola presensi lama</a>
             <a class="btn-primary" href="{{ route('desk.calendar', $context + ['date' => $date ?? (str_starts_with($today, $month) ? $today : $month.'-01')]) }}#new-activity">Tambah kegiatan</a>
         </div>
     </div>
     @if(session('success')) <p role="status">{{ session('success') }}</p> @endif
+    @if(session('error')) <p role="alert">{{ session('error') }}</p> @endif
+    @if(($filters['type'] ?? '') === 'legacy')
+        <p>Hanya jadwal lama yang aktif ditampilkan. Untuk jadwal nonaktif, pilih Kelola presensi lama. <a href="{{ route('desk.calendar', compact('month')) }}">Tampilkan semua kegiatan</a></p>
+    @endif
     <form class="pkg-filter-bar dc-row" method="get" action="{{ route('desk.calendar') }}">
         <label>Bulan <input class="pkg-field" type="month" name="month" value="{{ $month }}" required></label>
         <label>Jenis <select class="pkg-field" name="type"><option value="">Semua</option>

@@ -136,6 +136,13 @@ class FaceAttendanceController extends Controller
             'client_captured_at' => ['nullable', 'date'],
         ]);
 
+        if (!$request->is('api/*') || $request->hasAny(['event_source','event_id','event_version'])) {
+            $event = app(\App\Services\EventCapture::class)->publicScan($request, 'face', $validated);
+            if ($event !== null) {
+                return $event;
+            }
+        }
+
         try {
             $schedule = AttendanceSchedule::getActiveSchedule();
 

@@ -12,7 +12,10 @@
     <!-- Header -->
     <div class="pkg-page-header">
         <div>
-            <h1 class="pkg-page-heading">Jadwal Presensi</h1>
+            @if(auth()->user()->isAdmin())
+                <a class="btn-secondary" href="{{ route('desk.calendar') }}">Kembali ke kalender kerja</a>
+            @endif
+            <h1 class="pkg-page-heading">Jadwal Presensi · Pengaturan lama</h1>
             <p class="pkg-page-subheading">Kelola waktu scan QR code dan target peserta presensi.</p>
         </div>
         <div class="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
@@ -36,7 +39,7 @@
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
                 </svg>
-                Buat Jadwal Baru
+                {{ auth()->user()->isAdmin() ? 'Tambah kegiatan di kalender' : 'Buat Jadwal Baru' }}
             </a>
             @endif
         </div>
@@ -233,7 +236,7 @@
                 </thead>
                 <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
                     @forelse($schedules as $schedule)
-                        <tr class="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
+                        <tr id="jadwal-{{ $schedule->id }}" class="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
                             <td data-label="Nama" class="px-6 py-4 pkg-mobile-main">
                                 <div class="break-words font-medium text-gray-900 dark:text-white">{{ $schedule->name }}</div>
                                 @if($schedule->description)
@@ -250,10 +253,9 @@
                                 <div class="text-xs text-gray-500 dark:text-gray-400">Batas tepat waktu: {{ \Carbon\Carbon::parse($schedule->late_threshold)->format('H:i') }}</div>
                             </td>
                             <td data-label="Hari" class="px-6 py-4 text-sm text-gray-600 dark:text-gray-300">
-                                <div>{{ count($schedule->days ?? []) }} hari</div>
-                                <div class="text-xs text-gray-500 dark:text-gray-400">
-                                    Tanggal: {{ $schedule->dateRangeLabel() }}
-                                </div>
+                                <div>{{ count($schedule->days ?? []) ?: 7 }} hari</div>
+                                <div>{{ $schedule->start_date?->toDateString() ?? '…' }} – {{ $schedule->end_date?->toDateString() ?? '…' }}</div>
+
                                 <div class="text-xs text-gray-500 dark:text-gray-400">
                                     Terdekat: {{ optional($schedule->nextOccurrence())->translatedFormat('d M Y') ?? '-' }}
                                 </div>
@@ -273,7 +275,9 @@
                                 <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
                                     @if(!$schedule->is_active)
                                         @if($canEditSchedule)
-                                        <form action="{{ route('attendance-schedule.activate', $schedule) }}" method="POST" class="inline">
+                                        <form action="{{ route('attendance-schedule.activate', $schedule) }}" method="POST" class="inline"
+                                              data-confirm="Mengaktifkan jadwal ini akan menonaktifkan semua jadwal lama lain. Lanjutkan?"
+                                              data-confirm-title="Ganti jadwal aktif" data-confirm-button="Aktifkan" data-confirm-tone="warning">
                                             @csrf
                                             @method('PATCH')
                                             <button type="submit" class="text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-300 font-medium">

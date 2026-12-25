@@ -154,6 +154,9 @@ x-effect="localStorage.setItem('sidebarCollapsed', sidebarCollapsed); document.d
                     @if(!empty($mobilePortal['admin_groups']))
                         @include('layouts.partials.admin-groups', ['groups' => $mobilePortal['sheet_sections']])
                     @else
+                    @if(Route::has('desk.events') && (auth()->user()->isTeacher() || auth()->user()->isPengurusPkg()) && !auth('siswa')->check() && !auth('ortu')->check())
+                        <a class="desk-link px-3" href="{{ route('desk.events') }}" @if(request()->routeIs('desk.event*')) aria-current="page" @endif>Petugas acara</a>
+                    @endif
                     @php
                         $pendingLaporanPenyaksianCountForSidebar = (int) ($pendingLaporanPenyaksianCount ?? 0);
                         $canAccessScheduleMenu = auth()->user()->isAdmin() || auth()->user()->hasPamongMenuAccess('jadwal');

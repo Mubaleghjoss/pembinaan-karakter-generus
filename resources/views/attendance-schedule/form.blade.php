@@ -6,7 +6,7 @@
 <div class="mx-auto w-full min-w-0 max-w-4xl py-4 sm:py-6">
     <!-- Header -->
     <div class="mb-6">
-        <a href="{{ route('attendance-schedule.index') }}" class="text-blue-600 hover:text-blue-800 dark:text-blue-400 font-medium inline-flex items-center gap-2 mb-4">
+        <a href="{{ route('attendance-schedule.index', ['legacy'=>1]) }}" class="text-blue-600 hover:text-blue-800 dark:text-blue-400 font-medium inline-flex items-center gap-2 mb-4">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
             </svg>
@@ -107,9 +107,9 @@
                     <input type="date"
                            name="start_date"
                            id="start_date"
-                           value="{{ old('start_date', isset($attendanceSchedule) && $attendanceSchedule->start_date ? $attendanceSchedule->start_date->format('Y-m-d') : now()->toDateString()) }}"
+                           value="{{ old('start_date', isset($attendanceSchedule) ? $attendanceSchedule->start_date?->toDateString() : now()->toDateString()) }}"
                            class="w-full px-4 py-3 pkg-field"
-                           required>
+                           @required(!isset($attendanceSchedule) || $attendanceSchedule->start_date)>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Tanggal pertama presensi boleh digunakan</p>
                     @error('start_date')
                         <p class="mt-1 text-sm text-red-600 dark:text-red-400">{{ $message }}</p>
@@ -122,9 +122,9 @@
                     <input type="date"
                            name="end_date"
                            id="end_date"
-                           value="{{ old('end_date', isset($attendanceSchedule) && $attendanceSchedule->end_date ? $attendanceSchedule->end_date->format('Y-m-d') : (isset($attendanceSchedule) && $attendanceSchedule->start_date ? $attendanceSchedule->start_date->format('Y-m-d') : now()->toDateString())) }}"
+                           value="{{ old('end_date', isset($attendanceSchedule) ? $attendanceSchedule->end_date?->toDateString() : now()->toDateString()) }}"
                            class="w-full px-4 py-3 pkg-field"
-                           required>
+                           @required(!isset($attendanceSchedule) || $attendanceSchedule->end_date)>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Samakan dengan tanggal mulai untuk jadwal satu hari</p>
                     @error('end_date')
                         <p class="mt-1 text-sm text-red-600 dark:text-red-400">{{ $message }}</p>
@@ -202,7 +202,7 @@
                             'saturday' => 'Sabtu',
                             'sunday' => 'Minggu',
                         ];
-                        $selectedDays = old('days', $attendanceSchedule->days ?? array_keys($days));
+                        $selectedDays = old('days', ($attendanceSchedule->days ?? []) ?: array_keys($days));
                     @endphp
                     @foreach($days as $value => $label)
                         <label class="relative flex items-center p-4 border-2 border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer hover:border-blue-500 transition-colors {{ in_array($value, $selectedDays) ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : '' }}">
@@ -227,7 +227,7 @@
                     <input type="checkbox" 
                            name="is_active" 
                            value="1" 
-                           {{ old('is_active', $attendanceSchedule->is_active ?? !isset($attendanceSchedule)) ? 'checked' : '' }}
+                           {{ old('is_active', $attendanceSchedule->is_active ?? false) ? 'checked' : '' }}
                            class="w-5 h-5 pkg-check rounded">
                     <div>
                         <div class="text-sm font-bold text-gray-900 dark:text-white">Aktifkan jadwal ini</div>
@@ -256,7 +256,7 @@
 
             <!-- Buttons -->
             <div class="flex flex-col-reverse gap-2 border-t border-gray-200 pt-6 dark:border-gray-700 sm:flex-row sm:items-center sm:justify-end sm:gap-4">
-                <a href="{{ route('attendance-schedule.index') }}" 
+                <a href="{{ route('attendance-schedule.index', ['legacy'=>1]) }}"
                    class="btn-secondary w-full justify-center sm:w-auto">
                     Batal
                 </a>

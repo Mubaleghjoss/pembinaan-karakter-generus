@@ -1,4 +1,5 @@
 import { Human } from '@vladmandic/human';
+import { failure, receipt } from './public-event.mjs';
 
 const instances = new Set();
 let humanPromise = null;
@@ -119,7 +120,7 @@ function getLocation() {
     });
 }
 
-async function startCamera(root) {
+async function startCamera(root, valid) {
     const video = root.querySelector('[data-face-video]');
 
     if (!video) {
@@ -139,6 +140,10 @@ async function startCamera(root) {
         audio: false,
     });
 
+    if (!valid()) {
+        stream.getTracks().forEach(track => track.stop());
+        return null;
+    }
     video.srcObject = stream;
     await video.play();
 
@@ -175,12 +180,14 @@ function faceLooksCentered(face, video) {
     return horizontalOffset < 0.22 && verticalOffset < 0.24 && sizeRatio > 0.18;
 }
 
-async function waitForStableFace(root, human) {
+async function waitForStableFace(root, human, valid = () => true) {
     const video = root.querySelector('[data-face-video]');
     let stableFrames = 0;
 
     for (let attempt = 0; attempt < 90; attempt += 1) {
+        if (!valid()) return null;
         const result = await human.detect(video);
+        if (!valid()) return null;
         const faces = result.face || [];
 
         if (faces.length === 0) {
@@ -239,12 +246,13 @@ function captureImage(root) {
     return canvas.toDataURL('image/jpeg', 0.82);
 }
 
-async function postJson(url, payload, token) {
+async function postJson(url, payload, token, publicScan = false) {
     const response = await fetch(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'X-CSRF-TOKEN': token,
+            ...(publicScan ? { 'X-Public-Scanner': '1' } : {}),
             Accept: 'application/json',
         },
         body: JSON.stringify(payload),
@@ -252,6 +260,11 @@ async function postJson(url, payload, token) {
 
     const data = await response.json().catch(() => ({}));
 
+    if (publicScan) {
+        if (response.status === 409) window.dispatchEvent(new Event('public-scan-conflict'));
+        if (!response.ok || !data.success) throw new Error(failure(response.status));
+        return { message: receipt(data) };
+    }
     if (!response.ok || !data.success) {
         throw new Error(data.detail || data.message || 'Data wajah gagal diproses.');
     }
@@ -277,7 +290,7 @@ class FaceAttendanceUi {
         });
     }
 
-    async prepare() {
+    async prepare(valid = () => true) {
         if (this.running) {
             return null;
         }
@@ -289,9 +302,12 @@ class FaceAttendanceUi {
         setProgress(this.root, 'Memuat model', 8);
         setStatus(this.root, 'Memuat model wajah. Tunggu sebentar.');
         const human = await getHuman(this.root);
+        if (!valid()) return null;
         setProgress(this.root, 'Mengaktifkan kamera', 18);
         setStatus(this.root, 'Meminta izin kamera.');
-        this.stream = await startCamera(this.root);
+        const stream = await startCamera(this.root, valid);
+        if (!valid()) return null;
+        this.stream = stream;
         setProgress(this.root, 'Kamera aktif', 28);
 
         return human;
@@ -326,16 +342,27 @@ class FaceAttendanceUi {
     }
 
     async scan() {
+        if (this.running) return;
+        const isPublic = !!this.root.closest('#presence');
+        const scope = isPublic ? window.publicScanSelector?.('face') : {};
+        if (!scope) return window.showError?.('Pilih kegiatan yang aktif terlebih dahulu.');
+        const attempt = this.attempt = Symbol();
+        const valid = () => this.attempt === attempt;
         try {
-            const human = await this.prepare();
+            const human = await this.prepare(valid);
 
             if (!human) return;
 
             setProgress(this.root, 'Mengecek lokasi', 32);
             setStatus(this.root, 'Meminta izin lokasi GPS.');
             const location = await getLocation();
+            if (!valid()) return;
             setProgress(this.root, 'Lokasi diterima', 45);
-            const face = await waitForStableFace(this.root, human);
+            const face = await waitForStableFace(this.root, human, valid);
+            if (!valid()) return;
+            if (isPublic && JSON.stringify(scope) !== JSON.stringify(window.publicScanSelector('face'))) {
+                throw new Error('Kegiatan berubah. Pindai ulang.');
+            }
             const proofImage = captureImage(this.root);
             setProgress(this.root, 'Mengirim bukti', 92);
             setStatus(this.root, 'Mengirim bukti scan wajah.');
@@ -345,7 +372,9 @@ class FaceAttendanceUi {
                 proof_image: proofImage,
                 location,
                 client_captured_at: new Date().toISOString(),
-            }, csrfToken(this.root));
+                ...scope,
+            }, csrfToken(this.root), isPublic);
+            if (!valid()) return;
 
             this.stop(false);
             setStatus(this.root, data.message || 'Presensi scan wajah berhasil.');
@@ -355,6 +384,7 @@ class FaceAttendanceUi {
                 window.showSuccess(data.message || 'Presensi scan wajah berhasil.');
             }
         } catch (error) {
+            if (!valid()) return;
             this.stop(false);
             setProgress(this.root, 'Gagal', 100, 'error');
             setStatus(this.root, 'Scan wajah gagal. Baca pesan merah di atas, lalu tekan Mulai Scan Wajah untuk mencoba lagi.');
@@ -366,6 +396,7 @@ class FaceAttendanceUi {
     }
 
     stop(updateStatus = true) {
+        this.attempt = null;
         stopCamera(this.root);
         this.stream = null;
         this.running = false;

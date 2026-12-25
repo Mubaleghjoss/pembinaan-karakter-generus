@@ -61,7 +61,7 @@ class OperationalMobileNavigationFeatureTest extends TestCase
         $clusters = [
             'Data & Akun' => ['desk.people', 'siswa.index', 'ortu-management.index', 'pamong.index', 'kelas.index', 'admin.generus-registration.index', 'users.index'],
             'Kegiatan & KBM' => ['desk.calendar', 'calendar.index', 'academic.dashboard', 'staff.kbm.wizard', 'staff.kbm.index', 'teacher-planning.index', 'academic.substitutions', 'materi-rpp-journals.index', 'academic.monitor'],
-            'Presensi' => ['desk.attendance', 'presensi.index', 'input', 'manual-attendance.helper', 'pamong-presensi.index', 'staff.kbm.attendance', 'attendance-schedule.index', 'qr.generate'],
+            'Presensi' => ['desk.attendance', 'desk.events', 'presensi.index', 'input', 'manual-attendance.helper', 'pamong-presensi.index', 'staff.kbm.attendance', 'attendance-schedule.index', 'qr.generate'],
             'Laporan' => ['desk.reports', 'export.index', 'staff.kbm.report'],
             'Tugas' => ['tugas-pkg.index', 'tugas-pkg.verification', 'tugas-pkg.master'],
             'Permainan' => ['admin.rpg.index', 'arcade.index', 'admin.boss.index'],

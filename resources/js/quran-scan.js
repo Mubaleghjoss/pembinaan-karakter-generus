@@ -540,8 +540,8 @@ function initPublicModes() {
         if (mode !== 'quran') roots.forEach((root) => root._quranState?.stopQuickCamera?.());
         if (updateUrl) {
             const url = new URL(window.location.href);
-            if (mode === 'quran') url.searchParams.set('mode', 'quran'); else url.searchParams.delete('mode');
-            url.hash = mode === 'quran' ? 'quran' : '';
+            if (mode !== 'presence') url.searchParams.set('mode', mode); else url.searchParams.delete('mode');
+            url.hash = mode === 'presence' ? '' : mode;
             history.replaceState({}, '', url);
         }
     };

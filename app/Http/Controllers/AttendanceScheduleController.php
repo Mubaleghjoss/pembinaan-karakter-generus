@@ -20,8 +20,12 @@ class AttendanceScheduleController extends Controller
     /**
      * Display the schedule settings page
      */
-    public function index()
+    public function index(Request $request)
     {
+        if ($request->user()->isAdmin() && !$request->boolean('legacy')) {
+            $request->session()->keep(['success', 'error']);
+            return to_route('desk.calendar', ['type'=>'legacy']);
+        }
         $schedules = AttendanceSchedule::latest()->get();
         $activeSchedule = AttendanceSchedule::getActiveSchedule();
         $calendarReminders = ScheduleReminder::latest()->get();
@@ -32,8 +36,12 @@ class AttendanceScheduleController extends Controller
     /**
      * Show form to create new schedule
      */
-    public function create()
+    public function create(Request $request)
     {
+        if ($request->user()->isAdmin() && !$request->boolean('legacy')) {
+            $day = $request->validate(['date'=>'sometimes|date_format:Y-m-d'])['date'] ?? now('Asia/Jakarta')->toDateString();
+            return to_route('desk.calendar', ['date'=>$day])->withFragment('new-activity');
+        }
         $targetOptions = AttendanceSchedule::targetOptions();
 
         return view('attendance-schedule.create', compact('targetOptions'));
@@ -89,14 +97,17 @@ class AttendanceScheduleController extends Controller
             'days' => 'required|array',
             'days.*' => 'in:monday,tuesday,wednesday,thursday,friday,saturday,sunday',
             'target_audience' => 'required|in:all,pamong,siswa',
-            'start_date' => 'required|date',
+            'start_date' => $attendanceSchedule->start_date ? 'required|date' : 'nullable|date',
             'end_date' => 'nullable|date|after_or_equal:start_date',
             'description' => 'nullable|string',
             'is_active' => 'boolean',
         ]);
 
         $validated['is_active'] = $request->boolean('is_active');
-        $validated['end_date'] = $validated['end_date'] ?? $validated['start_date'];
+        // Editing hours must not collapse an unbounded recurring window to today.
+        if ($attendanceSchedule->end_date) {
+            $validated['end_date'] ??= $validated['start_date'] ?? $attendanceSchedule->end_date;
+        }
 
         $this->saveSchedule($attendanceSchedule, $validated);
 
@@ -118,7 +129,8 @@ class AttendanceScheduleController extends Controller
     private function saveSchedule(AttendanceSchedule $schedule, array $changes): void
     {
         \Illuminate\Support\Facades\DB::transaction(function () use ($schedule, $changes) {
-            if ($changes['is_active']) {
+            // Merely editing an already active schedule must not disable its siblings.
+            if ($changes['is_active'] && (!$schedule->exists || !$schedule->is_active)) {
                 AttendanceSchedule::where('is_active', true)->when($schedule->exists, fn ($q) => $q->whereKeyNot($schedule->id))
                     ->lockForUpdate()->eachById(fn ($other) => $other->update(['is_active' => false]));
             }

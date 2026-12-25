@@ -3,7 +3,7 @@
 @section('content')
 <div class="space-y-5">
     <header class="pkg-page-header">
-        <div><h1 class="pkg-page-heading">Presensi Generus</h1>
+        <div><h1 class="pkg-page-heading">Presensi acara</h1>
             <p class="pkg-page-subheading">{{ $title ?? 'Pilih sesi KBM atau kegiatan dari kalender untuk mengatur presensi otomatis.' }}</p>
         </div>
         <a class="btn-secondary" href="{{ route('desk.calendar') }}">Buka kalender</a>
@@ -27,7 +27,8 @@
             @if(!$available)
                 <p role="alert">Sumber dibatalkan, tidak terbit atau tidak untuk Generus. Presensi ditutup.</p>
             @else
-                <p>{{ $grades === null ? 'Semua Generus aktif' : implode(', ', $grades) }}</p>
+                <p>{{ count($student_ids) }} Generus · {{ count($pamong_ids) }} Pamong</p>
+                @if(Route::has('desk.event'))<a class="btn-secondary" href="{{ route('desk.event', $params) }}">Presensi & rekap acara</a>@endif
                 @if($stale)
                     <p role="alert">Jadwal berubah. Presensi dihentikan sampai aturan dikonfirmasi ulang. Rekap lama tetap tersimpan.</p>
                 @elseif($enabled)
@@ -38,30 +39,19 @@
                 <form class="space-y-4" method="post" action="{{ route('desk.attendance.save', $params) }}">
                     @csrf
                     <input type="hidden" name="version" value="{{ $version }}">
-                    <input type="hidden" name="enabled" value="0">
-                    <label><input type="checkbox" class="pkg-check" name="enabled" value="1" @checked($enabled)> Aktifkan otomatis untuk sesi ini</label>
-                    <div class="grid gap-3 md:grid-cols-3">
-                        <label>Buka sebelum mulai (menit)<input class="pkg-field" type="number" min="0" max="180" required name="early" value="{{ $rule?->early ?? 0 }}"></label>
-                        <label>Batas tepat waktu setelah mulai (menit)<input class="pkg-field" type="number" min="0" max="240" required name="late" value="{{ $rule?->late ?? 0 }}"></label>
-                        <label>Tutup setelah selesai (menit)<input class="pkg-field" type="number" min="0" max="180" required name="after_end" value="{{ $rule?->after_end ?? 0 }}"></label>
-                    </div>
-                    <fieldset class="flex flex-wrap gap-4"><legend class="mb-2">Metode (pilih minimal satu)</legend>
-                        @foreach($labels as $code=>$label)
-                            <label><input class="pkg-check" type="checkbox" name="methods[]" value="{{ $code }}" @checked(in_array($code, $methods, true))> {{ $label }}</label>
-                        @endforeach
-                    </fieldset>
+                    @include('desk.attendance.policy', ['policyRule'=>$rule,'defaultEnabled'=>true])
                     <button class="btn-primary">Simpan aturan</button>
                 </form>
             @endif
         </section>
-        @if($live && in_array('qr', $methods, true))
+        @if($studentsAllowed && $live && in_array('qr', $methods, true))
             <form class="pkg-panel space-y-3" method="post" action="{{ route('desk.attendance.capture', $params + ['method'=>'qr','version'=>$version]) }}">
                 @csrf
                 <label>QR Generus · gunakan pemindai eksternal<input class="pkg-field" type="password" autocomplete="off" required maxlength="512" name="qr"></label>
                 <button class="btn-primary">Periksa QR</button>
             </form>
         @endif
-        @if($live && in_array('face', $methods, true))
+        @if($studentsAllowed && $live && in_array('face', $methods, true))
             @push('scripts')
                 @vite('resources/js/face-attendance.js')
             @endpush
@@ -96,11 +86,11 @@
             </section>
         @endif
         <section class="pkg-panel space-y-3">
-            <h2 class="font-bold">Rekap sesi · Tepat waktu {{ $counts['hadir'] ?? 0 }} · Terlambat {{ $counts['terlambat'] ?? 0 }}</h2>
+            <h2 class="font-bold">Rekap Generus · Tepat waktu {{ $counts['hadir'] ?? 0 }} · Terlambat {{ $counts['terlambat'] ?? 0 }}</h2>
             <p>Semua revisi. Catatan harian yang sudah ada tidak ditimpa.</p>
             <a class="btn-secondary" href="{{ route('desk.attendance', $params) }}">Muat ulang</a>
             @forelse($records as $record)
-                <div class="pkg-card-soft">{{ $record->nama }} · {{ $record->status }} · {{ $labels[$record->method] }} · {{ $record->captured_at }} WIB · Revisi {{ $record->revision }}</div>
+                <div class="pkg-card-soft">{{ $record->nama }} · {{ $record->status }} · {{ \App\Services\DeskAttendance::METHODS[$record->method] ?? $record->method }} · {{ $record->captured_at }} WIB · Revisi {{ $record->revision }}</div>
             @empty
                 <p class="pkg-empty-state">Belum ada catatan.</p>
             @endforelse
